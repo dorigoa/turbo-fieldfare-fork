@@ -16,7 +16,7 @@ capacity and memory cost.
 | Uniform 16-slot LFU | Production |
 | 24/32 slots | Conditional +memory experiments |
 | Copied-route predictor, Markov, read sorting, and single-trace layout | Rejected |
-| Next-layer router prefetch with a separate stage | Opt-in, default off; measured results in [CACHE-10](#cache-10) |
+| Next-layer router prefetch with a separate stage | On by default in the Mac app, opt-in in the CLI and server; measured results in [CACHE-10](#cache-10) |
 | Fresh preallocated expert artifact | Unexecuted hypothesis |
 
 ## Cache policy and capacity
@@ -167,7 +167,8 @@ capacity and memory cost.
 - **Evidence:** Two full-answer pairs per case favored router on the tested
   8 GB M2 and off on the 24 GB M5 Pro. See the
   [results and limitations](../../BENCHMARKS.md#speculative-expert-prefetch).
-- **Disposition:** Retained opt-in, off by default in 0.10.0.
+- **Disposition:** Retained opt-in, off by default in 0.10.0. This fork turns it
+  on by default in the Mac app; the CLI and server stay opt-in.
 - **Lesson:** Prediction gains depend on workload and host.
 
 [Previous: Decode, MoE, INT4, and router](02-decode-moe-int4-and-router.md) |

@@ -1035,7 +1035,7 @@ public final class AppModel {
     private var currentRuntimeKey: AppLoadedRuntimeKey {
         AppLoadedRuntimeKey(modelDirectory: URL(fileURLWithPath: modelPathText),
                             maxContextTokens: maxContextTokens,
-                            options: runtimeOptions,
+                            options: effectiveRuntimeOptions,
                             forceLogitsHead: currentForceLogitsHead)
     }
 
@@ -1368,6 +1368,18 @@ public final class AppModel {
     /// runtime configuration, so for Qwen the switch would change nothing.
     public var isExpertPrefetchAvailable: Bool {
         modelVariant != .qwen36
+    }
+
+    /// What a load uses: the saved settings, without expert prefetch for a
+    /// family whose runner cannot do it.
+    ///
+    /// The choice itself stays in `runtimeOptions`, so it comes back with a
+    /// Gemma model. A Qwen session carries the prefetch it really runs with,
+    /// so Last run never reports one that did not happen.
+    var effectiveRuntimeOptions: AppRuntimeOptions {
+        var options = runtimeOptions
+        options.expertPrefetchEnabled = options.expertPrefetchEnabled && isExpertPrefetchAvailable
+        return options
     }
 
     public func setExpertPrefetchEnabled(_ enabled: Bool) {
@@ -1765,7 +1777,7 @@ public final class AppModel {
         let forceLogitsHead = currentForceLogitsHead
         let runtimeKey = AppLoadedRuntimeKey(modelDirectory: directory,
                                              maxContextTokens: maxContext,
-                                             options: runtimeOptions,
+                                             options: effectiveRuntimeOptions,
                                              forceLogitsHead: forceLogitsHead)
         // The session is loaded with the same normalized options a run sends.
         // Loading with the raw settings instead meant a control that is off but

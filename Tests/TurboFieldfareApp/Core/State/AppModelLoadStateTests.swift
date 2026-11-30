@@ -34,6 +34,37 @@ import Testing
         #expect(!model.hasStaleLoadedRuntime)
     }
 
+    /// Qwen's runner has no early read, so the default-on choice must neither
+    /// reach a Qwen load or request nor make the session stale; the choice
+    /// itself stays for the next Gemma model.
+    @MainActor
+    @Test func qwenLoadsWithoutExpertPrefetchAndKeepsTheSavedChoice() throws {
+        let directory = try makeCompleteModelInstall("expert-prefetch-qwen", variant: .qwen36)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = AppModel(modelDirectory: directory, client: MockLifecycleInferenceClient())
+        #expect(model.modelVariant == .qwen36)
+        #expect(model.runtimeOptions.expertPrefetchEnabled)
+        #expect(!model.effectiveRuntimeOptions.expertPrefetchEnabled)
+
+        model.promptText = "go"
+        model.applyLoadState(.ready(modelDirectory: directory, loadSeconds: 0))
+        #expect(!model.hasStaleLoadedRuntime)
+        #expect(try !model.makeRequest().runtimeOptions.expertPrefetchEnabled)
+
+        model.setExpertPrefetchEnabled(false)
+        #expect(!model.hasStaleLoadedRuntime)
+    }
+
+    @MainActor
+    @Test func gemmaLoadsWithExpertPrefetchByDefault() throws {
+        let directory = try makeCompleteModelInstall("expert-prefetch-default")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = AppModel(modelDirectory: directory, client: MockLifecycleInferenceClient())
+        model.promptText = "go"
+        model.applyLoadState(.ready(modelDirectory: directory, loadSeconds: 0))
+        #expect(try model.makeRequest().runtimeOptions.expertPrefetchEnabled)
+    }
+
     @MainActor
     @Test func runRequiresReadyState() {
         let model = AppModel()

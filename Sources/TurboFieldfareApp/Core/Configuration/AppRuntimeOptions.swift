@@ -62,10 +62,12 @@ public struct AppRuntimeOptions: Equatable, Sendable {
     public var modelVerification: AppModelVerification
     public var visionResidencyPolicy: VisionResidencyPolicy
 
+    /// The runtime's production defaults, except expert prefetch: the app turns
+    /// it on, while the CLI and server leave it off.
     public init(expertCacheSlots: Int = 16,
                 expertCachePolicy: AppExpertCachePolicy = .lfu,
                 prefillEnabled: Bool = true,
-                expertPrefetchEnabled: Bool = false,
+                expertPrefetchEnabled: Bool = true,
                 prefillChunkTokens: Int = 128,
                 rdadvisePolicy: AppRDAdvicePolicy = .off,
                 modelVerification: AppModelVerification = .fullSha256,

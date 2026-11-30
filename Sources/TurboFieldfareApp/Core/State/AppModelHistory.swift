@@ -746,7 +746,7 @@ extension AppModel {
         do {
             let epoch = UUID()
             let kvTokens = try await lifecycle.restoreConversation(
-                lineage, epoch: epoch, options: runtimeOptions,
+                lineage, epoch: epoch, options: effectiveRuntimeOptions,
                 maxContextTokens: maxContextTokens
             ) { [weak self] done, total in
                 Task { @MainActor in self?.applyRestoreProgress(done: done, total: total) }

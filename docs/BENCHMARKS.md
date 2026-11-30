@@ -22,7 +22,8 @@ Decode rate excludes model installation, model loading, and prompt prefill.
 | 36 GB M4 Max, Gemma 4 4-bit QAT | 39.38-44.85 tok/s | ~2.2 GiB footprint |
 | 36 GB M4 Max, Qwen3.6 4-bit | 14.15-27.73 tok/s | ~1.7 GiB footprint at 4K |
 
-Prefetch defaults off. TurboFieldfare uses the full-generation workloads below;
+Prefetch defaults off in the CLI, which runs these benchmarks, and on in the Mac
+app. TurboFieldfare uses the full-generation workloads below;
 MLX uses the separate [comparison workloads](#same-host-mlx-comparison).
 Rows for different hosts, runtimes, or model variants come from different
 workloads and are not one series. The M2 and M5 Pro rows ran the original

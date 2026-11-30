@@ -93,7 +93,7 @@ import TurboFieldfare
         try await client.ensureLoaded(
             modelDirectory: directory,
             maxContextTokens: model.maxContextTokens,
-            options: model.runtimeOptions,
+            options: model.effectiveRuntimeOptions,
             forceLogitsHead: true) { _ in }
         model.loadState = .ready(modelDirectory: directory, loadSeconds: 1)
         model.maxNewTokensOverride = 8

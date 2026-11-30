@@ -47,7 +47,7 @@ import Testing
         let fileURL = MacAppSettingsFileStore.fileURL(forModelDirectory: model)
 
         #expect(settings == MacAppSettings())
-        #expect(!settings.expertPrefetchEnabled)
+        #expect(settings.expertPrefetchEnabled)
         #expect(FileManager.default.fileExists(atPath: fileURL.path))
         let decoded = try JSONDecoder().decode(
             MacAppSettings.self,
@@ -65,7 +65,7 @@ import Testing
         let settings = MacAppSettingsFileStore.loadOrCreate(forModelDirectory: model)
 
         #expect(settings == MacAppSettings())
-        #expect(!settings.expertPrefetchEnabled)
+        #expect(settings.expertPrefetchEnabled)
         #expect(try Data(contentsOf: fileURL) == Data("not json".utf8))
     }
 
@@ -80,7 +80,7 @@ import Testing
         let settings = MacAppSettingsFileStore.loadOrCreate(forModelDirectory: model)
 
         #expect(settings == MacAppSettings())
-        #expect(!settings.expertPrefetchEnabled)
+        #expect(settings.expertPrefetchEnabled)
     }
 
     @Test func legacySettingsDefaultToReturnWithoutLosingValues() throws {
@@ -108,7 +108,7 @@ import Testing
         #expect(!settings.topPEnabled)
         #expect(settings.topP == 0.8)
         #expect(!settings.prefillEnabled)
-        #expect(!settings.expertPrefetchEnabled)
+        #expect(settings.expertPrefetchEnabled)
         #expect(settings.newlineShortcut == .return)
         #expect(settings.showPromptExamples)
         #expect(settings.visionResidencyPolicy == .onDemand)
@@ -401,7 +401,7 @@ import Testing
         let settings = MacAppSettingsFileStore.loadOrCreate(forModelDirectory: model)
 
         #expect(settings == MacAppSettings())
-        #expect(!settings.expertPrefetchEnabled)
+        #expect(settings.expertPrefetchEnabled)
     }
 
     @MainActor

@@ -17,7 +17,7 @@ struct MacAppSettings: Codable, Equatable, Sendable {
     var topPEnabled: Bool = true
     var topP: Double = 0.95
     var prefillEnabled: Bool = true
-    var expertPrefetchEnabled: Bool = false
+    var expertPrefetchEnabled: Bool = true
     var newlineShortcut: AppNewlineShortcut = .return
     var showPromptExamples: Bool = true
     var textSize: AppTextSize = .standard
@@ -105,7 +105,7 @@ struct MacAppSettings: Codable, Equatable, Sendable {
          topPEnabled: Bool = true,
          topP: Double = 0.95,
          prefillEnabled: Bool = true,
-         expertPrefetchEnabled: Bool = false,
+         expertPrefetchEnabled: Bool = true,
          newlineShortcut: AppNewlineShortcut = .return,
          showPromptExamples: Bool = true,
          textSize: AppTextSize = .standard,
@@ -170,7 +170,7 @@ struct MacAppSettings: Codable, Equatable, Sendable {
         topP = try container.decode(Double.self, forKey: .topP)
         prefillEnabled = try container.decode(Bool.self, forKey: .prefillEnabled)
         expertPrefetchEnabled = container.contains(.expertPrefetchEnabled)
-            ? try container.decode(Bool.self, forKey: .expertPrefetchEnabled) : false
+            ? try container.decode(Bool.self, forKey: .expertPrefetchEnabled) : true
         newlineShortcut = try container.decodeIfPresent(
             AppNewlineShortcut.self,
             forKey: .newlineShortcut) ?? .return

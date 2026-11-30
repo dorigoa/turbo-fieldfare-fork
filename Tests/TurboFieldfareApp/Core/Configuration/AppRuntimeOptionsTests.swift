@@ -4,7 +4,9 @@ import TurboFieldfare
 @testable import TurboFieldfareAppCore
 
 @Suite struct AppRuntimeOptionsTests {
-    @Test func defaultsMatchProduction() throws {
+    /// The app's one departure from the runtime's production defaults is expert
+    /// prefetch, which it turns on.
+    @Test func defaultsMatchProductionExceptExpertPrefetch() throws {
         let options = AppRuntimeOptions()
         #expect(options.expertCacheSlots == 16)
         #expect(options.expertCachePolicy == .lfu)
@@ -14,9 +16,13 @@ import TurboFieldfare
         #expect(options.modelVerification == .fullSha256)
 
         let runtime = try options.resolvedRuntimeConfiguration(forceLogitsHead: false)
-        #expect(runtime == .production)
+        #expect(runtime.earlyExpertRead == .router)
         #expect(options.resultSummary ==
-            "Cache 16 LFU, prefill 128, expert prefetch off, FP16 KV, RDADVISE off, full SHA-256")
+            "Cache 16 LFU, prefill 128, expert prefetch on, FP16 KV, RDADVISE off, full SHA-256")
+
+        let withoutPrefetch = try AppRuntimeOptions(expertPrefetchEnabled: false)
+            .resolvedRuntimeConfiguration(forceLogitsHead: false)
+        #expect(withoutPrefetch == .production)
     }
 
     @Test func everyPublicChoiceMapsToRuntime() throws {
@@ -104,7 +110,7 @@ import TurboFieldfare
     }
     @Test func expertPrefetchResolvesExistingModeAndLoadedOptions() throws {
         let on = AppRuntimeOptions(expertPrefetchEnabled: true)
-        #expect(!AppRuntimeOptions().expertPrefetchEnabled)
+        #expect(AppRuntimeOptions().expertPrefetchEnabled)
         let off = AppRuntimeOptions(expertPrefetchEnabled: false)
         #expect(on.expertPrefetchEnabled)
         #expect(on != off)

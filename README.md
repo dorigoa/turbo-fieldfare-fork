@@ -301,7 +301,9 @@ right pane to configure sampling, context length, expert-cache slots, and
 runtime options. See [Runtime controls](docs/RUNTIME_CONTROLS.md) for details
 and defaults.
 
-**Expert prefetch** is off by default. Enable it in Runtime, then reload the model.
+**Expert prefetch** is on by default for the Gemma models and has no effect on
+Qwen3.6. It can slow generation down on Macs with more RAM: turn it off in
+Runtime, then reload the model.
 
 Use **Settings → Text Size** to enlarge conversation and message-editor text
 from 100% to 200%. Changes apply immediately and are remembered across launches.
