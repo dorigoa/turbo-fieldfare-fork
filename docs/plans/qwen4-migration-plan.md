@@ -3,8 +3,9 @@
 - Versione: 1 (2026-12-09)
 - Commit di base analizzato: `c7e06d5` su `main`
 - Branch di lavoro: **`qwen4-support`**, uno solo per tutto il piano
-- Esecutore: Claude CLI su macOS, collegato al tuo modello locale (profilo
-  di Claude CLI scelto con `QWEN_SETTINGS`, vedi 1.2)
+- Esecutore: Claude CLI su macOS con il profilo
+  `~/.claude/macsutdio-local.json`: agente `reduced`, collegato al modello
+  MLX del Mac Studio (vedi 1.2)
 - Report delle sezioni: `docs/plans/qwen4-migration/reports/SN.md`
 - Script di supporto: `docs/plans/qwen4-migration/tools/`
 - Piano precedente (Qwen3.6): `docs/plans/qwen-migration-plan.md` e i suoi
@@ -139,17 +140,21 @@ cancellare dopo S9); per S30 anche `qwen36.gturbo` (19,6 GB) e
    successivo, Python 3 (per S9 serve un Python per cui esistono le wheel di
    `mlx`: 3.10–3.13), chiave SSH per fare push su GitHub. Poi
    `git checkout qwen4-support`.
-3. Claude CLI: avvialo dalla radice del repository, collegato al modello
-   locale come fai di solito.
+3. Claude CLI: avvialo dalla radice del repository con il profilo del
+   modello MLX del Mac Studio:
+
+   ```bash
+   claude --settings ~/.claude/macsutdio-local.json
+   ```
+
    - Usa una **sessione nuova per ogni sezione** (`/clear`, oppure esci e
-     rilancia `claude`).
+     rilancia lo stesso comando).
    - Lascia attive le conferme per i comandi non previsti. Non usare
      `--dangerously-skip-permissions`.
-4. Il runner (1.3) usa il profilo di Claude CLI indicato da `QWEN_SETTINGS`;
-   se non lo imposti, `~/.claude/local-llm.json`. Su questo Mac
-   `~/.claude/llama.json`, usato dal piano precedente, non esiste più: se il
-   tuo modello locale è in un altro profilo, lancia il runner con
-   `QWEN_SETTINGS=~/.claude/<profilo>.json`.
+4. Anche il runner (1.3) usa `~/.claude/macsutdio-local.json`, e all'avvio
+   controlla che il server MLX del suo `ANTHROPIC_BASE_URL` risponda. Su un
+   altro Mac copia questo file nella sua `~/.claude/`. Per usare un altro
+   profilo lancia il runner con `QWEN_SETTINGS=~/.claude/<profilo>.json`.
 
 ## 1.3 Eseguire una sezione
 
@@ -191,7 +196,7 @@ del repository, lancia
 ```bash
 docs/plans/qwen4-migration/run-sections.sh S10        # da S10 fino al prossimo ⛔
 docs/plans/qwen4-migration/run-sections.sh S10 S12    # da S10 a S12
-QWEN_SETTINGS=~/.claude/macsutdio-local.json docs/plans/qwen4-migration/run-sections.sh S10
+QWEN_SETTINGS=~/.claude/<profilo>.json docs/plans/qwen4-migration/run-sections.sh S10   # con un altro profilo
 ```
 
 Funziona come il runner del piano precedente: ogni sezione in una sessione
@@ -275,7 +280,7 @@ shell continuerebbe a non poterla leggere. Lo stesso per Gemma 4-bit, se
 | U3 | Ragionamento: effort di default `high`, come il modello; `preserve_thinking` attivo (il ragionamento dei turni precedenti resta nella storia). Scelta dell'effort in CLI, server e app; `--no-thinking` equivale a `off` |
 | U4 | Sampling di default per Qwen4: con ragionamento temperature 1.0, top-k 20, top-p 0.95 (`generation_config.json`); con effort `off` 0.7 / 20 / 0.80 (scheda del modello). La `presence_penalty` 1.5 consigliata non esiste nel runtime: resta non applicata e documentata. I valori scelti dall'utente prevalgono sempre. Gemma e Qwen3.6 restano com'erano |
 | U5 | Un solo branch, `qwen4-support`; commit e push dopo ogni passo e alla fine di ogni sezione; merge in `main` solo su tua decisione dopo S30 |
-| U6 | Esecutore: Claude CLI con il tuo modello locale, tramite `run-sections.sh` o a mano |
+| U6 | Esecutore: Claude CLI con il profilo `~/.claude/macsutdio-local.json` (modello MLX del Mac Studio), tramite `run-sections.sh` o a mano |
 | U7 | Gemma e Qwen3.6 intoccati: stessi output greedy, byte per byte (S30 lo verifica); i loro runner, cache, tokenizer e kernel non si modificano |
 | U8 | Expert e tabella n-gram restano su SSD e non sono mai residenti per intero: expert con lo streamer e la cache a slot esistenti, n-gram con letture `pread` da 72 byte (nessuna cache propria oltre a quella di macOS). In RAM: circa 1,5 GiB di pesi, la KV e gli stati |
 | U9 | I file Python di riferimento di Qwen (`tokenization_qwen4.py`, `encoding_qwen4.py`, caricati con `trust_remote_code=True`) e `mlx-lm` a un commit di una pull request non ancora unita sono codice di terzi eseguito sul tuo Mac. S1 li scarica senza eseguirli; S2 e S9 partono solo se il report di S1 contiene la tua riga `- Approvazione U9: sì` |
