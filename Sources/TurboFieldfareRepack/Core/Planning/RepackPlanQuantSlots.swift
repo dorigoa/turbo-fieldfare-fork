@@ -1,4 +1,5 @@
 import Foundation
+import TurboFieldfareFormat
 
 /// The manifest's five quantization slots, derived from the tensors a plan
 /// actually copies. Nothing is assumed: a slot with no quantized tensor, a slot
@@ -12,13 +13,22 @@ enum RepackQuantSlot: String, CaseIterable, Sendable {
     case routedExpert
 
     /// The slot a quantized resident weight belongs to, or nil. Gemma 4 and
-    /// Qwen (S6) names are disjoint, so one mapping serves both families:
-    /// Qwen adds `lm_head` to the embedding, the `linear_attn` projections to
-    /// the attention, `mlp.gate`/`mlp.shared_expert_gate` to the router, and
+    /// Qwen names are disjoint, so one mapping serves both families: Qwen adds
+    /// `lm_head` to the embedding, the `linear_attn` projections to the
+    /// attention, `mlp.gate`/`mlp.shared_expert_gate` to the router, and
     /// `mlp.shared_expert.{gate,up,down}_proj` to the shared expert.
+    ///
+    /// The Qwen4 checkpoint carries unprefixed names (`model.…`, `lm_head.…`,
+    /// 3.3), so the embedding and head are matched in both spellings, and the
+    /// QSA indexer — which lives inside the attention block — maps to the
+    /// attention slot. Qwen4's auxiliary quantized tensors (the
+    /// hyper-connection mixing projections and the PLE key/value projections)
+    /// belong to no slot; `manifestQuantBitWidths` skips them for that family.
     static func residentSlot(for name: String) -> RepackQuantSlot? {
         if name == "language_model.model.embed_tokens.weight"
-            || name == "language_model.lm_head.weight" {
+            || name == "language_model.lm_head.weight"
+            || name == "model.embed_tokens.weight"
+            || name == "lm_head.weight" {
             return .embedding
         }
         for projection in ["q_proj", "k_proj", "v_proj", "o_proj"]
@@ -27,6 +37,9 @@ enum RepackQuantSlot: String, CaseIterable, Sendable {
         }
         for projection in ["in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b", "out_proj"]
         where name.hasSuffix(".linear_attn.\(projection).weight") {
+            return .attention
+        }
+        if name.hasSuffix(".self_attn.indexer.index_qk_proj.weight") {
             return .attention
         }
         if name.hasSuffix(".router.proj.weight")
@@ -59,6 +72,14 @@ extension RepackPlan {
         for entry in resident.entries {
             guard let spec = entry.quantSpec else { continue }
             guard let slot = RepackQuantSlot.residentSlot(for: entry.name) else {
+                // Qwen4 carries auxiliary quantized tensors — the
+                // hyper-connection mixing projections and the PLE key/value
+                // projections — that are not one of the five manifest slots;
+                // they share the base 4-bit affine scheme and their geometry
+                // lives in the `qwen4` manifest block. Gemma and Qwen3.6 map
+                // every quantized resident tensor to a slot, so an unmapped
+                // tensor there is still a hard error.
+                if modelFamily == GTurboModelFamily.qwen4Moe.rawValue { continue }
                 throw RepackError.configurationInvalid(
                     detail: "quantized resident tensor \(entry.name) has no manifest quant slot")
             }

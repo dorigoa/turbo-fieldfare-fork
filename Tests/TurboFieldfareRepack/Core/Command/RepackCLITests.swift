@@ -37,19 +37,17 @@ struct RepackCLITests {
         #expect(!FileManager.default.fileExists(atPath: output))
     }
 
-    /// S4 pins the Qwen4 catalog entry but refuses its install until the
-    /// repack lands in S6: the guard fires before any planning or request,
-    /// for both the install and the dry run, and leaves nothing behind.
-    @Test func qwen4InstallAndDryRunAreRefusedBeforeNetwork() throws {
-        for extra in [[], ["--dry-run"]] {
-            let output = temporaryOutput("qwen4-refused")
-            defer { clean(output) }
-            let result = try run(["--output", output, "--variant", "qwen4"] + extra)
+    /// S6 lifted the S4 refusal: `--variant qwen4` now runs the real repack
+    /// path. Pinning the CLI here without touching the network: a resume
+    /// without saved state fails before any request, like the Qwen3.6 probe.
+    @Test func qwen4ResumeWithoutStateFailsBeforeNetwork() throws {
+        let output = temporaryOutput("qwen4-missing-resume")
+        defer { clean(output) }
+        let result = try run(["--output", output, "--resume", "--variant", "qwen4"])
 
-            #expect(result.status == 1)
-            #expect(result.stderr.contains("Qwen4 installation is not implemented yet"))
-            #expect(!FileManager.default.fileExists(atPath: output))
-        }
+        #expect(result.status == 1)
+        #expect(result.stderr.contains("no resumable install state exists"))
+        #expect(!FileManager.default.fileExists(atPath: output))
     }
 
     /// The help lists the new pin and still marks only 4-bit as the default.
