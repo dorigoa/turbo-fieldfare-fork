@@ -170,7 +170,8 @@ extension ArchInfo {
             attentionKEqV: false,
             fullAttentionLayerMask: mask,
             hiddenActivation: Qwen4Pinned.hiddenActivation,
-            modelFamily: GTurboModelFamily.qwen4Moe.rawValue)
+            modelFamily: GTurboModelFamily.qwen4Moe.rawValue,
+            qwen4: qwen4ManifestBlock())
     }
 
     /// The C4 `qwen4` manifest block. Every value is a pinned constant

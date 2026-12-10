@@ -101,6 +101,9 @@ struct RepackPlan: Sendable {
     /// Qwen hybrid block (C4) written to `manifest.json -> qwen35`;
     /// `nil` for Gemma 4.
     var qwen35: GTurboManifestQwen35V1? = nil
+    /// Qwen4 block (C4) written to `manifest.json -> qwen4`;
+    /// `nil` for every family other than `qwen4_moe`.
+    var qwen4: GTurboManifestQwen4V1? = nil
 }
 
 // MARK: - Planner
@@ -417,7 +420,8 @@ enum RepackPlanner {
                           excludedMultimodalTensorNames: excludedMultimodalNames,
                           residentQuantizedWeightAlignment: weightAlignment,
                           modelFamily: arch.modelFamily,
-                          qwen35: arch.qwen35)
+                          qwen35: arch.qwen35,
+                          qwen4: arch.qwen4)
     }
 
     /// Resident alignment for quantized weights in an all-8-bit (`affine8`)

@@ -30,6 +30,9 @@ struct ArchInfo: Sendable, Equatable {
     var modelFamily: String? = nil
     /// Qwen hybrid block (C4) for the manifest, or `nil` for Gemma 4.
     var qwen35: GTurboManifestQwen35V1? = nil
+    /// Qwen4 block (C4) for the manifest, or `nil` for every family other
+    /// than `qwen4_moe`.
+    var qwen4: GTurboManifestQwen4V1? = nil
 
     /// Parses a checkpoint `config.json`. Configs whose root `model_type` is
     /// `qwen3_5_moe` go to the separate Qwen reader (S5), `qwen4_moe` to the

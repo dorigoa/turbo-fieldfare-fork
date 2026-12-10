@@ -258,7 +258,8 @@ enum Qwen4RepackMap {
                           excludedMultimodalTensorNames: [],
                           residentQuantizedWeightAlignment: weightAlignment,
                           modelFamily: arch.modelFamily,
-                          qwen35: nil)
+                          qwen35: nil,
+                          qwen4: arch.qwen4)
     }
 
     /// The n-gram class must be complete before S7 can pack it (C5, D8):

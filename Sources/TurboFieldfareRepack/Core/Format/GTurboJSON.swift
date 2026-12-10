@@ -105,7 +105,8 @@ enum GTurboJSON {
             expertStride: expertStride,
             bitWidthOverridesHonored: plan.bitsOverrideCount,
             modelFamily: plan.modelFamily,
-            qwen35: plan.qwen35))
+            qwen35: plan.qwen35,
+            qwen4: plan.qwen4))
     }
 
     static func encodeLayout(plan: RepackPlan,
