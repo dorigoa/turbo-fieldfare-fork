@@ -195,7 +195,7 @@ public struct Qwen4ChatMessage: Sendable {
 
     /// Text content: absent, a plain string, or text parts rendered one data
     /// segment each (they are not fused, as in the reference).
-    public enum Content: Sendable {
+    public enum Content: Sendable, Equatable {
         case none
         case text(String)
         case parts([String])
@@ -204,7 +204,7 @@ public struct Qwen4ChatMessage: Sendable {
     /// The assistant reasoning inside the think block. `.none` and `.text("")`
     /// render the same empty think block. Parts concatenate like the
     /// reference's text-part reasoning.
-    public enum Reasoning: Sendable {
+    public enum Reasoning: Sendable, Equatable {
         case none
         case text(String)
         case parts([String])

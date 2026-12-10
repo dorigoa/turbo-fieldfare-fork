@@ -72,6 +72,31 @@ enum Qwen4ChatJSON {
         return String(value)
     }
 
+    /// Python's `repr` for the values that appear in the reference's
+    /// argument and tool-spec rejection messages.
+    static func repr(_ value: QwenChatValue) -> String {
+        switch value {
+        case .null:
+            return "None"
+        case .bool(let flag):
+            return flag ? "True" : "False"
+        case .int(let integer):
+            return String(integer)
+        case .double(let double):
+            if double.isNaN { return "nan" }
+            if double.isInfinite { return double > 0 ? "inf" : "-inf" }
+            return String(double)
+        case .string(let text):
+            return Qwen4PythonRepr.string(text)
+        case .array(let items):
+            return "[" + items.map(repr).joined(separator: ", ") + "]"
+        case .object(let pairs):
+            return "{" + pairs
+                .map { repr(.string($0.key)) + ": " + repr($0.value) }
+                .joined(separator: ", ") + "}"
+        }
+    }
+
     /// Python's `type(value)` spelling for the argument-type errors:
     /// `<class 'int'>`, `<class 'float'>`, …
     static func typeName(_ value: QwenChatValue) -> String {
