@@ -133,6 +133,65 @@ package struct GTurboManifestQwen35V1: Codable, Equatable, Sendable {
     }
 }
 
+/// Qwen4 geometry carried by the optional `qwen4` manifest block (C4). The
+/// manifest is the wire contract; the runtime matches these values
+/// field-by-field against its pinned `Qwen4Config` at load time.
+package struct GTurboManifestQwen4V1: Codable, Equatable, Sendable {
+    package let linearNumKeyHeads: Int
+    package let linearNumValueHeads: Int
+    package let linearKeyHeadDim: Int
+    package let linearValueHeadDim: Int
+    package let linearConvKernel: Int
+    package let rmsNormEps: Double
+    package let normWeightsShifted: Bool
+    package let deltaNetGate: String
+    package let routerDType: String
+    package let hcCount: Int
+    package let hcLowRank: Int
+    package let indexerHeads: Int
+    package let indexerHeadDim: Int
+    package let indexerBudget: Int
+    package let indexerCompressRatio: Int
+    package let pleLayer: Int
+    package let ngramSize: Int
+    package let ngramHeads: Int
+    package let pleConvKernel: Int
+    package let pleConvDilation: Int
+    package let maxPositionEmbeddings: Int
+
+    package init(linearNumKeyHeads: Int, linearNumValueHeads: Int,
+                 linearKeyHeadDim: Int, linearValueHeadDim: Int,
+                 linearConvKernel: Int, rmsNormEps: Double,
+                 normWeightsShifted: Bool, deltaNetGate: String,
+                 routerDType: String, hcCount: Int, hcLowRank: Int,
+                 indexerHeads: Int, indexerHeadDim: Int, indexerBudget: Int,
+                 indexerCompressRatio: Int, pleLayer: Int, ngramSize: Int,
+                 ngramHeads: Int, pleConvKernel: Int, pleConvDilation: Int,
+                 maxPositionEmbeddings: Int) {
+        self.linearNumKeyHeads = linearNumKeyHeads
+        self.linearNumValueHeads = linearNumValueHeads
+        self.linearKeyHeadDim = linearKeyHeadDim
+        self.linearValueHeadDim = linearValueHeadDim
+        self.linearConvKernel = linearConvKernel
+        self.rmsNormEps = rmsNormEps
+        self.normWeightsShifted = normWeightsShifted
+        self.deltaNetGate = deltaNetGate
+        self.routerDType = routerDType
+        self.hcCount = hcCount
+        self.hcLowRank = hcLowRank
+        self.indexerHeads = indexerHeads
+        self.indexerHeadDim = indexerHeadDim
+        self.indexerBudget = indexerBudget
+        self.indexerCompressRatio = indexerCompressRatio
+        self.pleLayer = pleLayer
+        self.ngramSize = ngramSize
+        self.ngramHeads = ngramHeads
+        self.pleConvKernel = pleConvKernel
+        self.pleConvDilation = pleConvDilation
+        self.maxPositionEmbeddings = maxPositionEmbeddings
+    }
+}
+
 package struct GTurboManifestV1: Codable, Equatable, Sendable {
     package let magic: String
     package let versionMajor: Int
@@ -152,6 +211,10 @@ package struct GTurboManifestV1: Codable, Equatable, Sendable {
     /// instead of a decoder error.
     package let modelFamily: String?
     package let qwen35: GTurboManifestQwen35V1?
+    /// The optional `qwen4` block (C4); `nil` for every family that is not
+    /// `qwen4_moe`. Defaults to `nil` so existing construction sites keep
+    /// compiling unchanged.
+    package let qwen4: GTurboManifestQwen4V1?
 
     package init(magic: String = GTurboFormatV1.magic,
                  versionMajor: Int = GTurboFormatV1.versionMajor,
@@ -163,7 +226,8 @@ package struct GTurboManifestV1: Codable, Equatable, Sendable {
                  expertsPerLayer: Int, numLayers: Int, expertStride: UInt64,
                  bitWidthOverridesHonored: Int?,
                  modelFamily: String? = nil,
-                 qwen35: GTurboManifestQwen35V1? = nil) {
+                 qwen35: GTurboManifestQwen35V1? = nil,
+                 qwen4: GTurboManifestQwen4V1? = nil) {
         self.magic = magic
         self.versionMajor = versionMajor
         self.versionMinor = versionMinor
@@ -179,6 +243,7 @@ package struct GTurboManifestV1: Codable, Equatable, Sendable {
         self.bitWidthOverridesHonored = bitWidthOverridesHonored
         self.modelFamily = modelFamily
         self.qwen35 = qwen35
+        self.qwen4 = qwen4
     }
 }
 
@@ -228,16 +293,43 @@ package enum GTurboManifestCodec {
                     reason: "unknown model family \"\(name)\"")
             }
             family = parsed
-            guard manifest.qwen35 != nil else {
-                throw GTurboFormatError.invalid(
-                    field: "manifest.qwen35",
-                    reason: "required for model family \"\(name)\"")
+            // Each family carries its own geometry block and nothing else
+            // (D1): a block from another family fails closed instead of being
+            // silently ignored.
+            switch parsed {
+            case .qwen35Moe:
+                guard manifest.qwen35 != nil else {
+                    throw GTurboFormatError.invalid(
+                        field: "manifest.qwen35",
+                        reason: "required for model family \"\(name)\"")
+                }
+                guard manifest.qwen4 == nil else {
+                    throw GTurboFormatError.invalid(
+                        field: "manifest.qwen4",
+                        reason: "present without model family \"qwen4_moe\"")
+                }
+            case .qwen4Moe:
+                guard manifest.qwen4 != nil else {
+                    throw GTurboFormatError.invalid(
+                        field: "manifest.qwen4",
+                        reason: "required for model family \"\(name)\"")
+                }
+                guard manifest.qwen35 == nil else {
+                    throw GTurboFormatError.invalid(
+                        field: "manifest.qwen35",
+                        reason: "present without model family \"qwen3_5_moe\"")
+                }
             }
         } else {
             family = nil
             guard manifest.qwen35 == nil else {
                 throw GTurboFormatError.invalid(
                     field: "manifest.qwen35",
+                    reason: "present without manifest.modelFamily")
+            }
+            guard manifest.qwen4 == nil else {
+                throw GTurboFormatError.invalid(
+                    field: "manifest.qwen4",
                     reason: "present without manifest.modelFamily")
             }
         }
@@ -253,9 +345,9 @@ package enum GTurboManifestCodec {
                 field: "manifest.arch", reason: "dimensions disagree with streaming metadata")
         }
         let arch = manifest.arch
-        // Qwen 3.5-MoE has no sliding window at all (D1); Gemma keeps the
-        // original strictly-positive rule untouched.
-        let minimumSlidingWindow = family == .qwen35Moe ? 0 : 1
+        // Qwen 3.5-MoE and Qwen4 have no sliding window at all (D1); Gemma
+        // keeps the original strictly-positive rule untouched.
+        let minimumSlidingWindow = family == .qwen35Moe || family == .qwen4Moe ? 0 : 1
         guard arch.hiddenSize > 0, arch.ffnIntermediate > 0,
               arch.moeIntermediateSize > 0, arch.numHeads > 0,
               arch.numKVHeads > 0, arch.numFullKVHeads > 0,
@@ -297,6 +389,22 @@ package enum GTurboManifestCodec {
                   qwen35.rmsNormEps.isFinite, qwen35.rmsNormEps > 0 else {
                 throw GTurboFormatError.invalid(
                     field: "manifest.qwen35", reason: "invalid hybrid values")
+            }
+        }
+        if let qwen4 = manifest.qwen4 {
+            guard qwen4.linearNumKeyHeads > 0, qwen4.linearNumValueHeads > 0,
+                  qwen4.linearKeyHeadDim > 0, qwen4.linearValueHeadDim > 0,
+                  qwen4.linearConvKernel > 0,
+                  qwen4.rmsNormEps.isFinite, qwen4.rmsNormEps > 0,
+                  qwen4.hcCount > 0, qwen4.hcLowRank > 0,
+                  qwen4.indexerHeads > 0, qwen4.indexerHeadDim > 0,
+                  qwen4.indexerBudget > 0, qwen4.indexerCompressRatio > 0,
+                  qwen4.pleLayer >= 0, qwen4.ngramSize > 0,
+                  qwen4.ngramHeads > 0, qwen4.pleConvKernel > 0,
+                  qwen4.pleConvDilation > 0, qwen4.maxPositionEmbeddings > 0,
+                  !qwen4.deltaNetGate.isEmpty, !qwen4.routerDType.isEmpty else {
+                throw GTurboFormatError.invalid(
+                    field: "manifest.qwen4", reason: "invalid Qwen4 values")
             }
         }
         let reservedFiles: Set<String> = ["manifest.json", "verified-install.json"]

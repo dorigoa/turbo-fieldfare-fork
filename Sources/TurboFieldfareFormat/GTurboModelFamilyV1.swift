@@ -8,4 +8,5 @@ import Foundation
 /// time, never silently treated as Gemma (S3).
 package enum GTurboModelFamily: String, Codable, Equatable, Sendable {
     case qwen35Moe = "qwen3_5_moe"
+    case qwen4Moe = "qwen4_moe"
 }
