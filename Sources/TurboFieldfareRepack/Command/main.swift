@@ -387,7 +387,7 @@ private func printDryRun(_ result: RemoteStreamingRepackResult,
     print("Payload to download: \(result.remoteBytesToDownload) bytes in "
         + "\(result.rangeRequestCount) range requests "
         + "(\(result.remoteGapBytesDownloaded) gap bytes)")
-    var estimatedDownload = result.remoteBytesToDownload
+    var estimatedDownload = result.remoteBytesToDownload + summary.ngramTotalBytes
     if let estimate = result.metadataEstimate {
         estimatedDownload += estimate.sourceMetadataBytes + estimate.tokenizerDownloadBytes
         print("Source metadata: \(estimate.sourceMetadataBytes) bytes "
@@ -403,9 +403,18 @@ private func printDryRun(_ result: RemoteStreamingRepackResult,
     print("Expert payload: \(summary.expertPayloadBytes) bytes, "
         + "expertStride: \(summary.expertStride) bytes")
     print("Layout file: packed_experts/layout.json \(summary.layoutBytes) bytes")
+    if !summary.ngramFiles.isEmpty {
+        print("N-gram tables: \(summary.ngramFiles.count) files, "
+            + "\(summary.ngramTotalBytes) bytes")
+        for file in summary.ngramFiles {
+            print("  ngram/\(file.fileName): \(file.rows) rows, \(file.bytes) bytes")
+        }
+        print("N-gram layout file: ngram/layout.json \(summary.ngramLayoutBytes) bytes")
+    }
     print("Model output: \(summary.payloadOutputBytes) bytes (resident + expert files)")
     if let estimate = result.metadataEstimate {
         let installed = summary.payloadOutputBytes + summary.layoutBytes
+            + summary.ngramTotalBytes + summary.ngramLayoutBytes
             + estimate.tokenizerInstalledBytes
         print("Estimated installed size: \(installed) bytes "
             + "plus manifest.json and verified-install.json (a few KB)")

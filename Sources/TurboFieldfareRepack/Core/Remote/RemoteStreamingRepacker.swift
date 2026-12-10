@@ -284,7 +284,10 @@ public final class RemoteStreamingRepacker {
         let outputBytes = plan.resident.totalSize
             + plan.layers.reduce(UInt64(0)) { $0 + $1.fileSize }
             + (ngramPlan?.totalBytes ?? 0)
-        progress(.planning(downloadBytes: rangePlan.remoteBytesToDownload,
+        // The n-gram tables download at exactly their installed size (each
+        // record is its weight, scales and biases), so they join both figures.
+        progress(.planning(downloadBytes: rangePlan.remoteBytesToDownload
+                                + (ngramPlan?.totalBytes ?? 0),
                            outputBytes: outputBytes))
         let reusedDestinationBytes = checkpoint.completedRanges.reduce(UInt64(0)) {
             $0 + $1.destinationBytes
