@@ -162,3 +162,112 @@ void qwen4_gemv_bf16_f32(
                                                          simd_group_id,
                                                          simdgroups, partial);
 }
+
+// ----------------------------------------------------------------------------
+// MoE router top-K over FP32 logits (3.5 "Blocco MoE": top-8, w_e = softmax
+// dei soli 8 logit scelti). One threadgroup of 256 threads per token row.
+//
+// The Qwen3.6 kernel `qwen_router_topk` (qwen_head.metal) reads FP16
+// logits; Qwen4 logits are FP32 (BF16 GEMV, FP32 accumulation) and the
+// Qwen3.6 kernel must not change (2.3), so this is a new kernel. Renormalizing
+// the full softmax over the K selected entries is mathematically the softmax
+// over the K selected logits; the two-stage max/sum below mirrors the Qwen3.6
+// selection rules: ties -> LOWEST index (strict `>` scanning i ascending),
+// descending weight order.
+//
+//   p[i] = exp(logit[i] - max) / sum(exp(logit[j] - max))   (FP32, all E)
+//   pick K largest; weights[k] = p[i_k] / sum of the K selected p's
+//
+// `logits`: FP32 [rows][E]; `indices`: UInt32 [rows][K]; `weights`: FP32
+// [rows][K], both in selection order. E <= 256, K <= 8.
+// ----------------------------------------------------------------------------
+constant constexpr uint kQwen4RouterMaxExperts = 256;
+constant constexpr uint kQwen4RouterMaxTopK    = 8;
+constant constexpr uint kQwen4RouterThreads    = 256;
+
+[[kernel, max_total_threads_per_threadgroup(kQwen4RouterThreads)]]
+void qwen4_router_topk_f32(
+    device const float* logits  [[buffer(0)]],   // rows * E FP32 (BF16 GEMV output)
+    device       uint*  indices [[buffer(1)]],   // rows * K selected expert ids
+    device     float*   weights [[buffer(2)]],   // rows * K renormalized FP32
+    constant     uint&  experts [[buffer(3)]],   // E <= 256
+    constant     uint&  topK    [[buffer(4)]],   // K <= 8, K <= E
+    uint2 tg_position     [[threadgroup_position_in_grid]],
+    uint2 tid2            [[thread_position_in_threadgroup]],
+    uint  simd_lane_id    [[thread_index_in_simdgroup]],
+    uint  simd_group_id   [[simdgroup_index_in_threadgroup]],
+    uint  simdgroups      [[simdgroups_per_threadgroup]]
+) {
+    threadgroup float p[kQwen4RouterMaxExperts];
+    threadgroup float partial[kQwen4RouterThreads / 32];
+    const uint lid = tid2.x;
+    const uint E = min(experts, kQwen4RouterMaxExperts);
+
+    logits  += size_t(tg_position.y) * experts;
+    indices += size_t(tg_position.y) * topK;
+    weights += size_t(tg_position.y) * topK;
+
+    const float v = (lid < E) ? logits[lid] : -1.0e30f;
+    p[lid] = v;
+
+    // Two-stage block max over the E logits.
+    float mx = simd_max(v);
+    if (simd_lane_id == 0) {
+        partial[simd_group_id] = mx;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (simd_group_id == 0) {
+        float t = (simd_lane_id < simdgroups) ? partial[simd_lane_id] : -1.0e30f;
+        t = simd_max(t);
+        if (simd_lane_id == 0) {
+            partial[0] = t;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    mx = partial[0];
+
+    // Softmax: exp relative to the max, block sum, divide.
+    const float e = (lid < E) ? exp(p[lid] - mx) : 0.0f;
+    float sum = simd_sum(e);
+    if (simd_lane_id == 0) {
+        partial[simd_group_id] = sum;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (simd_group_id == 0) {
+        float t = (simd_lane_id < simdgroups) ? partial[simd_lane_id] : 0.0f;
+        t = simd_sum(t);
+        if (simd_lane_id == 0) {
+            partial[0] = t;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    p[lid] = e / partial[0];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Greedy selection on one thread: scan i ascending with strict `>`, so
+    // equal probabilities keep the LOWEST index (documented tie rule).
+    if (lid == 0) {
+        const uint K = min(topK, kQwen4RouterMaxTopK);
+        uint  isel[kQwen4RouterMaxTopK];
+        float wsel[kQwen4RouterMaxTopK];
+        float acc = 0.0f;
+        for (uint k = 0u; k < K; k++) {
+            uint best = 0u;
+            for (uint i = 1u; i < E; i++) {
+                if (p[i] > p[best]) {
+                    best = i;
+                }
+            }
+            isel[k] = best;
+            wsel[k] = p[best];
+            acc += p[best];
+            p[best] = -2.0f;   // consumed: below every valid probability
+        }
+        // A softmax over at least one finite logit always has acc > 0.
+        const float inv = (acc > 0.0f) ? 1.0f / acc : 0.0f;
+        for (uint k = 0u; k < K; k++) {
+            indices[k] = isel[k];
+            weights[k] = wsel[k] * inv;
+        }
+    }
+}

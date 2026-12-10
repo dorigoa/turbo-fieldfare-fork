@@ -75,4 +75,27 @@ public enum Qwen4NormRef {
         }
         return out
     }
+
+    /// MoE router top-K over FP32 logits (3.5 "Blocco MoE"): the `topK`
+    /// largest logits, weights = softmax over ONLY the selected logits
+    /// (mathematically the renormalized full softmax the kernel computes).
+    /// Ties: the LOWEST index wins (stable descending sort).
+    ///
+    /// `logits` is one row of `experts` FP32 values; the result is the
+    /// selection order (descending probability, ties by ascending index).
+    public static func routerTopKF32(logits: [Float],
+                                     experts: Int,
+                                     topK: Int) -> (indices: [UInt32],
+                                                    weights: [Float]) {
+        precondition(logits.count == experts)
+        precondition(topK >= 1 && topK <= experts)
+        let order = (0..<experts).sorted { a, b in
+            logits[a] == logits[b] ? a < b : logits[a] > logits[b]
+        }.prefix(topK)
+        let selected = order.map { logits[$0] }
+        let mx = selected.max()!
+        let exps = selected.map { exp(Double($0 - mx)) }
+        let sum = exps.reduce(0, +)
+        return (order.map { UInt32($0) }, exps.map { Float($0 / sum) })
+    }
 }

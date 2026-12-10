@@ -165,6 +165,103 @@ import TurboFieldfareValidationSupport
         }
     }
 
+    // MARK: - qwen4_router_topk_f32
+
+    private static func u32Buffer(_ ctx: MetalContext, _ count: Int)
+        throws -> MTLBuffer? {
+        guard let buf = ctx.device.makeBuffer(length: count * 4,
+                                              options: .storageModeShared) else {
+            Issue.record("UInt32 alloc failed")
+            return nil
+        }
+        return buf
+    }
+
+    private static func readU32(_ buf: MTLBuffer, _ count: Int) -> [UInt32] {
+        var out = [UInt32](repeating: 0, count: count)
+        let base = buf.contents()
+        for i in 0..<count {
+            out[i] = base.load(fromByteOffset: i * 4, as: UInt32.self)
+        }
+        return out
+    }
+
+    private static func runTopK(experts: Int, topK: Int, rows: Int,
+                                logits: [Float], seedKey: String) throws {
+        let ctx = try MetalContext()
+        let kernel = try Qwen4Router(context: ctx)
+        guard let logBuf = try fp32Buffer(ctx, logits),
+              let idxBuf = try u32Buffer(ctx, rows * topK),
+              let wBuf = try fp32Buffer(ctx, [Float](repeating: 0,
+                                                     count: rows * topK))
+        else { return }
+
+        let cb = ctx.queue.makeCommandBuffer()!
+        kernel.encodeTopK(commandBuffer: cb, logits: logBuf, indices: idxBuf,
+                          weights: wBuf, experts: experts, topK: topK,
+                          rows: rows)
+        cb.commit(); cb.waitUntilCompleted()
+
+        let idx = readU32(idxBuf, rows * topK)
+        let w = readFp32(wBuf, rows * topK)
+        for r in 0..<rows {
+            let row = Array(logits[(r * experts)...((r + 1) * experts - 1)])
+            let ref = Qwen4NormRef.routerTopKF32(logits: row, experts: experts,
+                                                 topK: topK)
+            let gotIdx = Array(idx[(r * topK)...((r + 1) * topK - 1)])
+            let gotW = Array(w[(r * topK)...((r + 1) * topK - 1)])
+            #expect(gotIdx == ref.indices,
+                    "topk \(seedKey) row=\(r): idx=\(gotIdx) ref=\(ref.indices)")
+            let rel = RelError.compute(actual: gotW, reference: ref.weights)
+            Self.note("topk \(seedKey) row=\(r)", rel)
+            #expect(rel < Tolerance.identity,
+                    "topk \(seedKey) row=\(r): rel=\(rel)")
+            // Weights sum to 1: the softmax over only the selected logits.
+            let sum = gotW.reduce(0, +)
+            #expect(abs(sum - 1.0) < 1e-4,
+                    "topk \(seedKey) row=\(r): sum=\(sum)")
+        }
+    }
+
+    @Test func routerTopK_small() throws {
+        var rng = SeedTree(0x14C0).key("topk-small")
+        let logits = (0..<7 * 16).map { _ in rng.uniform(-6.0, 6.0) }
+        try Self.runTopK(experts: 16, topK: 8, rows: 7, logits: logits,
+                         seedKey: "small")
+    }
+
+    @Test func routerTopK_real() throws {
+        // 3.4: 256 experts, top-8; rows = 1 decode, rows > 1 prefill chunk.
+        var rng = SeedTree(0x14C2).key("topk-real")
+        let logits = (0..<3 * 256).map { _ in rng.uniform(-6.0, 6.0) }
+        try Self.runTopK(experts: 256, topK: 8, rows: 3, logits: logits,
+                         seedKey: "real")
+    }
+
+    @Test func routerTopK_tiesLowestIndex() throws {
+        // Experts 0...6 at 3.0 take the first 7 slots; experts 7 and 9 tie
+        // at 1.0 for the last one: the LOWEST index (7) must win.
+        var logits = [Float](repeating: 0, count: 256)
+        for i in 0..<7 { logits[i] = 3 }
+        logits[7] = 1
+        logits[9] = 1
+        try Self.runTopK(experts: 256, topK: 8, rows: 1, logits: logits,
+                         seedKey: "ties")
+        // runTopK already compared against the tie-aware reference; assert
+        // the documented rule explicitly.
+        let ctx = try MetalContext()
+        let kernel = try Qwen4Router(context: ctx)
+        let logBuf = try Self.fp32Buffer(ctx, logits)!
+        let idxBuf = try Self.u32Buffer(ctx, 8)!
+        let wBuf = try Self.fp32Buffer(ctx, [Float](repeating: 0, count: 8))!
+        let cb = ctx.queue.makeCommandBuffer()!
+        kernel.encodeTopK(commandBuffer: cb, logits: logBuf, indices: idxBuf,
+                          weights: wBuf, experts: 256, topK: 8, rows: 1)
+        cb.commit(); cb.waitUntilCompleted()
+        #expect(Self.readU32(idxBuf, 8) == [0, 1, 2, 3, 4, 5, 6, 7],
+                "ties must go to the lowest index")
+    }
+
     @Test func gatedNorm_small() throws {
         for t in [1, 7] {
             try Self.runGated(headDim: 16, numHeads: 3, tokens: t,
