@@ -469,65 +469,91 @@ enum Qwen4NgramWriter {
 
         for head in plan.heads {
             try Task.checkCancellation()
-            let headPath = (ngramDirectory as NSString).appendingPathComponent(head.fileName)
-            let descriptor = try ensureHeadFile(path: headPath, size: head.fileSize)
+            try await writeHead(head: head,
+                                source: source,
+                                ngramDirectory: ngramDirectory,
+                                resumePath: resumePath,
+                                temporaryPath: temporaryPath,
+                                partialDirectory: partialDirectory,
+                                state: &state,
+                                writtenBytes: &writtenBytes,
+                                options: options,
+                                audit: audit,
+                                progress: progress)
+        }
+    }
 
-            // Resume: keep the leading committed ranges whose destination
-            // bytes still match; anything after the first mismatch is redone.
-            var headProgress = state.progress(for: head, rowsPerRange: options.rowsPerRange)
-            headProgress.completed = try Self.validatedCompletedRanges(
-                headProgress.completed,
-                head: head,
-                headPath: headPath,
-                rowsPerRange: options.rowsPerRange)
-            writtenBytes += UInt64(headProgress.completed.count)
-                * options.rowsPerRange * UInt64(Qwen4NgramRecord.recordBytes)
-
-            // Whole companions first: ~40 MB each for the pinned checkpoint,
-            // held in memory while the weight ranges stream through tiles.
-            let scales = try await fetchWholeTensor(head.scales, source: source,
-                                                    temporaryPath: temporaryPath)
-            let biases = try await fetchWholeTensor(head.biases, source: source,
-                                                    temporaryPath: temporaryPath)
-
-            let rangeCount = rangeCount(rows: head.rows, rowsPerRange: options.rowsPerRange)
-            var index = headProgress.completed.count
-            while UInt64(index) < rangeCount {
-                try Task.checkCancellation()
-                let firstRow = UInt64(index) * options.rowsPerRange
-                let rowCount = min(options.rowsPerRange, head.rows - firstRow)
-                try await fetchWeightRange(head: head,
-                                           firstRow: firstRow,
-                                           rowCount: rowCount,
-                                           source: source,
-                                           temporaryPath: temporaryPath)
-
-                try writeRange(descriptor: descriptor,
-                               headPath: headPath,
-                               firstRow: firstRow,
-                               rowCount: rowCount,
-                               weightTemporaryPath: temporaryPath,
-                               scales: scales,
-                               biases: biases,
-                               options: options,
-                               audit: audit)
-
-                let digest = try destinationDigest(head: head,
-                                                   rangeIndex: index,
-                                                   headPath: headPath,
-                                                   firstRow: firstRow,
-                                                   rowCount: rowCount)
-                headProgress.completed.append(
-                    Qwen4NgramCompletedRange(index: index, digest: digest))
-                state.store(headProgress)
-                try state.write(to: resumePath, parentDirectory: partialDirectory)
-                try? FileManager.default.removeItem(atPath: temporaryPath)
-                index += 1
-                writtenBytes += rowCount * UInt64(Qwen4NgramRecord.recordBytes)
-                progress(writtenBytes)
-            }
+    private static func writeHead(head: Qwen4NgramHeadPlan,
+                                  source: Qwen4NgramByteSource,
+                                  ngramDirectory: String,
+                                  resumePath: String,
+                                  temporaryPath: String,
+                                  partialDirectory: String,
+                                  state: inout Qwen4NgramResumeState,
+                                  writtenBytes: inout UInt64,
+                                  options: Qwen4NgramWriterOptions,
+                                  audit: RepackAudit,
+                                  progress: @escaping @Sendable (UInt64) -> Void) async throws {
+        let headPath = (ngramDirectory as NSString).appendingPathComponent(head.fileName)
+        let descriptor = try ensureHeadFile(path: headPath, size: head.fileSize)
+        defer {
             close(descriptor)
             try? FileManager.default.removeItem(atPath: temporaryPath)
+        }
+
+        // Resume: keep the leading committed ranges whose destination
+        // bytes still match; anything after the first mismatch is redone.
+        var headProgress = state.progress(for: head, rowsPerRange: options.rowsPerRange)
+        headProgress.completed = try Self.validatedCompletedRanges(
+            headProgress.completed,
+            head: head,
+            headPath: headPath,
+            rowsPerRange: options.rowsPerRange)
+        writtenBytes += UInt64(headProgress.completed.count)
+            * options.rowsPerRange * UInt64(Qwen4NgramRecord.recordBytes)
+
+        // Whole companions first: ~40 MB each for the pinned checkpoint,
+        // held in memory while the weight ranges stream through tiles.
+        let scales = try await fetchWholeTensor(head.scales, source: source,
+                                                temporaryPath: temporaryPath)
+        let biases = try await fetchWholeTensor(head.biases, source: source,
+                                                temporaryPath: temporaryPath)
+
+        let rangeCount = rangeCount(rows: head.rows, rowsPerRange: options.rowsPerRange)
+        var index = headProgress.completed.count
+        while UInt64(index) < rangeCount {
+            try Task.checkCancellation()
+            let firstRow = UInt64(index) * options.rowsPerRange
+            let rowCount = min(options.rowsPerRange, head.rows - firstRow)
+            try await fetchWeightRange(head: head,
+                                       firstRow: firstRow,
+                                       rowCount: rowCount,
+                                       source: source,
+                                       temporaryPath: temporaryPath)
+
+            try writeRange(descriptor: descriptor,
+                           headPath: headPath,
+                           firstRow: firstRow,
+                           rowCount: rowCount,
+                           weightTemporaryPath: temporaryPath,
+                           scales: scales,
+                           biases: biases,
+                           options: options,
+                           audit: audit)
+
+            let digest = try destinationDigest(head: head,
+                                               rangeIndex: index,
+                                               headPath: headPath,
+                                               firstRow: firstRow,
+                                               rowCount: rowCount)
+            headProgress.completed.append(
+                Qwen4NgramCompletedRange(index: index, digest: digest))
+            state.store(headProgress)
+            try state.write(to: resumePath, parentDirectory: partialDirectory)
+            try? FileManager.default.removeItem(atPath: temporaryPath)
+            index += 1
+            writtenBytes += rowCount * UInt64(Qwen4NgramRecord.recordBytes)
+            progress(writtenBytes)
         }
     }
 
@@ -579,10 +605,14 @@ enum Qwen4NgramWriter {
                                offset: UInt64(rowInRange) * UInt64(Qwen4NgramRecord.weightBytes))
             try scales.withUnsafeBytes { (scalesRaw: UnsafeRawBufferPointer) in
                 try biases.withUnsafeBytes { (biasesRaw: UnsafeRawBufferPointer) in
+                    // The companions are whole-tensor buffers: their row for
+                    // a global row is `firstRow + rowInRange`, not the
+                    // in-range offset.
+                    let globalRow = Int(firstRow) + rowInRange
                     let scaleStart = scalesRaw.baseAddress!
-                        .advanced(by: rowInRange * Qwen4NgramRecord.scaleBytes)
+                        .advanced(by: globalRow * Qwen4NgramRecord.scaleBytes)
                     let biasStart = biasesRaw.baseAddress!
-                        .advanced(by: rowInRange * Qwen4NgramRecord.biasBytes)
+                        .advanced(by: globalRow * Qwen4NgramRecord.biasBytes)
                     try Qwen4NgramRecord.appendRecords(
                         destination: recordBuffer,
                         rows: rows,
