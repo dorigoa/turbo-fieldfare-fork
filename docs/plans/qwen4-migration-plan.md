@@ -1401,17 +1401,25 @@ installazione e nessun cambiamento visibile nell'app.
 **Requisiti.** Modello reale: no. Download: nessuno.
 
 **Leggi.** D9; 3.1; `SupportedModelVariant.swift` (come è fatto `qwen36`);
-con `grep -rn "SupportedModelVariant\|qwen36"`: i punti in CLI, server e app
-che elencano le varianti.
+con `grep -rn "case .qwen36" Sources`: i quattro file con uno `switch` sulle
+varianti; `git show 86b5c92` (la guardia di Qwen3.6 in `main.swift`) e
+`git show 6ae6210` (il filtro dei selettori per Qwen3.6), dal piano
+precedente.
 
 **Puoi modificare.** `Sources/TurboFieldfareRepack/Core/Remote/SupportedModelVariant.swift`;
-`Sources/TurboFieldfareRepack/Command/main.swift` (solo testo di aiuto);
+`Sources/TurboFieldfareRepack/Command/main.swift` (testo di aiuto e la
+guardia del passo 2);
 `Sources/TurboFieldfareCLI/ModelVariant.swift`,
 `Sources/TurboFieldfareServer/Core/ServerModelVariant.swift`,
-`Sources/TurboFieldfareApp/Core/Installation/AppModelVariant.swift` (solo
-quanto serve per compilare, con il filtro del passo 3); test in
-`Tests/TurboFieldfareRepack/Core/Remote/SupportedModelVariantTests.swift`
-(aggiunte).
+`Sources/TurboFieldfareApp/Core/Installation/AppModelVariant.swift`,
+`Sources/TurboFieldfareApp/Core/Configuration/MacAppSettings.swift`,
+`Sources/TurboFieldfareApp/MacPresentation/AccessibilityID.swift` e ogni
+altro file dove il compilatore chiede di gestire il nuovo `case` (solo i rami
+minimi del passo 3, niente funzionalità nuove);
+`Sources/TurboFieldfareApp/Mac/App/TurboFieldfareMacApp.swift` e
+`Sources/TurboFieldfareApp/Mac/Diagnostics/InspectorView.swift` (solo la
+lista filtrata del passo 4); test in `Tests/TurboFieldfareRepack/Core/` e
+`Tests/TurboFieldfareApp/`.
 
 **Passi.**
 
@@ -1419,17 +1427,45 @@ quanto serve per compilare, con il filtro del passo 3); test in
    repository, revisione e SHA dell'indice di 3.1, download 31.285.901.954 B,
    byte installati stimati 31.300.000.000 (S8 mette il valore misurato),
    cartella `qwen4.gturbo`, memoria minima consigliata uguale a `qwen36`,
-   famiglia `qwen4Moe`.
-2. `--variant qwen4` accettato; aiuto aggiornato. Finché il repack non
-   conosce Qwen4 (S5–S7), `--dry-run` deve fallire con un messaggio chiaro,
-   non con un crash.
-3. App: la variante non compare nel selettore finché S27 non toglie il filtro
-   (stesso meccanismo usato per `qwen36` nel piano precedente; cercalo con
-   `grep -rn "qwen36" Sources/TurboFieldfareApp`).
-4. Test del catalogo (valori, ID, cartella), come quelli di `qwen36`.
+   famiglia `qwen4Moe`, nessuna companion visiva.
+2. `--variant qwen4` accettato; l'aiuto lo elenca da `allCases`. Guardia in
+   `main.swift`, come `86b5c92`: subito dopo il parsing degli argomenti, con
+   `qwen4` il repack esce con codice diverso da 0 e il messaggio "Qwen4
+   installation is not implemented yet", sia per l'installazione sia per
+   `--dry-run`, prima di qualsiasi accesso alla rete. S6 la toglie.
+3. Rami minimi, solo dove il compilatore li chiede:
+   - `MacAppSettings.swift`: i rami `qwen4` non leggono né scrivono i valori
+     salvati di Gemma o di Qwen3.6. In lettura restituiscono i default della
+     famiglia (`defaultSampling`, thinking attivo,
+     `AppReasoningDepth.familyDefault`, nessun percorso); in scrittura non
+     fanno niente. Le chiavi proprie di Qwen4 sono di S27.
+   - `AccessibilityID.swift`: un ID nuovo `settingsModelVariantQwenFour`
+     (solo lettere, come gli altri).
+   - `AppModelVariant.swift`: dove serve un valore della famiglia (sampling
+     di default e simili) usa quello di `qwen36`; `modelFootprint` di `qwen4`
+     è `.qwen36Provisional`. Sono valori provvisori: la variante è nascosta
+     (passo 4) e S3 ne rifiuta il caricamento; S27 li sostituisce con quelli
+     di Qwen4 (U4, D14) e con il footprint di S23.
+4. App: la variante non compare nei due selettori finché S27 non toglie il
+   filtro. In `SupportedModelVariant.swift` una lista nuova,
+   `appPickerVariants`: tutte le varianti tranne `qwen4` (Gemma e Qwen3.6
+   restano visibili; `gemma4Variants` non basta, nasconderebbe anche
+   Qwen3.6). I due `ForEach` dei selettori iterano quella lista invece di
+   `allCases`.
+5. Test: catalogo (valori, ID, cartella) come quelli di `qwen36`; `allCases`
+   contiene `qwen4`; `appPickerVariants` è `[.int4, .int8, .qwen36]`;
+   aggiorna gli elenchi esatti di varianti che il nuovo `case` cambia (per
+   esempio `theAppOffersEveryCatalogVariant` in
+   `Tests/TurboFieldfareApp/Core/Installation/AppModelVariantInstallationTests.swift`).
+   Le suite che girano su tutte le varianti girano anche con `qwen4`: se una
+   fallisce solo per i valori provvisori del passo 3, escludi `qwen4` da
+   quella suite con un commento che rimanda a S27. Le attese di Gemma e
+   Qwen3.6 non cambiano.
 
-**Fatto quando.** Test verdi; `--variant qwen4 --dry-run` fallisce in modo
-chiaro.
+**Fatto quando.** Test verdi;
+`swift run -c release TurboFieldfareRepack --variant qwen4 --dry-run --output scratch/qwen4.gturbo`
+esce subito con il messaggio della guardia, senza rete (output e codice di
+uscita nel report); Gemma e Qwen3.6 invariati, selettori compresi.
 
 ### S5 — Repack 1: lettura di `config.json` e manifest Qwen4
 
@@ -1473,7 +1509,9 @@ n-gram (S7) e `--dry-run` mostra il piano completo.
 
 **Puoi modificare.** `Sources/TurboFieldfareRepack/Core/Planning/` (file
 nuovi con `Qwen4` nel nome e il dispatch nel planner),
-`RemoteStreamingRepacker.swift` (solo la scelta per famiglia); test in
+`RemoteStreamingRepacker.swift` (solo la scelta per famiglia);
+`Sources/TurboFieldfareRepack/Command/main.swift` (solo per togliere la
+guardia di S4); test in
 `Tests/TurboFieldfareRepack/Core/Qwen4/` (modelli: `Core/Qwen/QwenRepackMapTests.swift`,
 `QwenTensorNameClassificationTests.swift`).
 
@@ -1490,7 +1528,10 @@ nuovi con `Qwen4` nel nome e il dispatch nel planner),
    (più l'allineamento che il formato aggiunge: annotalo), 40 file di expert
    da 256 × 1.769.472 B, n-gram 11.520.222.192 B in 16 tabelle; ogni tensore
    classificato una sola volta; nessun tensore ignorato.
-4. `swift run -c release TurboFieldfareRepack --variant qwen4 --dry-run --output scratch/qwen4.gturbo`:
+4. Togli da `main.swift` la guardia di S4 ("Qwen4 installation is not
+   implemented yet"): da qui l'installazione si ferma sull'errore n-gram del
+   passo 1 fino a S7. Poi
+   `swift run -c release TurboFieldfareRepack --variant qwen4 --dry-run --output scratch/qwen4.gturbo`:
    output nel report (dimensioni per classe, numero di file).
 
 **Fatto quando.** Test verdi; dry-run reale nel report.
@@ -2285,9 +2326,14 @@ test in `Tests/TurboFieldfareApp/`, `Tests/TurboFieldfareDecodeService/`.
 
 **Passi.**
 
-1. Togli il filtro di S4: il selettore mostra Qwen4; descrittore di
+1. Togli il filtro di S4: i selettori tornano a `allCases` e mostrano Qwen4
+   (togli `appPickerVariants` e aggiorna i suoi test); descrittore di
    installazione e cartella `qwen4.gturbo`; download con l'installer esistente
-   (dimensioni di S8).
+   (dimensioni di S8). Sostituisci i valori provvisori di S4: in
+   `AppModelVariant.swift` `modelFootprint` di `qwen4` passa al footprint
+   Qwen4 di S23; in `MacAppSettings.swift` Qwen4 ha chiavi salvate proprie
+   (sampling, thinking, profondità, percorso) con le stesse regole di
+   Qwen3.6; rimetti `qwen4` nelle suite di test da cui S4 l'ha escluso.
 2. Opzioni di contesto 512K e 1M visibili solo con Qwen4, disattivate con il
    motivo quando l'ammissione (S23) non le consente su quel Mac.
 3. Default di sampling per Qwen4 (U4, D14) con le stesse regole di Qwen3.6
