@@ -39,6 +39,7 @@ extension SupportedModelVariant {
         case .int4: .affine4
         case .int8: .affine8
         case .qwen36: .affine4
+        case .qwen4: .affine4
         }
     }
 
@@ -52,6 +53,8 @@ extension SupportedModelVariant {
         switch self {
         case .int4, .int8: .forProfile(quantProfile)
         case .qwen36: .qwen36Provisional
+        // Provisional until S23 measures the Qwen4 footprint; S27 swaps it.
+        case .qwen4: .qwen36Provisional
         }
     }
 
@@ -62,6 +65,7 @@ extension SupportedModelVariant {
         switch self {
         case .int4, .int8: .gemma4_26B_A4B
         case .qwen36: .qwen36_35B_A3B
+        case .qwen4: .qwen4_35B_A3B
         }
     }
 
@@ -75,7 +79,9 @@ extension SupportedModelVariant {
         case .int4, .int8:
             AppSamplingValues(temperature: 0.2, topKEnabled: true, topK: 64,
                               topPEnabled: true, topP: 0.95)
-        case .qwen36:
+        case .qwen36, .qwen4:
+            // Qwen4 borrows Qwen3.6's family sampling provisionally; U4 and
+            // D14 give it its own per-effort defaults in S27.
             AppSamplingValues(temperature: 1.0, topKEnabled: true, topK: 20,
                               topPEnabled: true, topP: 0.95)
         }
@@ -90,6 +96,7 @@ extension SupportedModelVariant {
         switch self {
         case .int4, .int8: true
         case .qwen36: false
+        case .qwen4: false
         }
     }
 
@@ -102,7 +109,7 @@ extension SupportedModelVariant {
         switch self {
         case .int4:
             return nil
-        case .qwen36, .int8:
+        case .qwen36, .int8, .qwen4:
             let download = Int((Double(approximateDownloadBytes) / 1e9).rounded())
             let memory = recommendedMinimumHostMemoryBytes >> 30
             return "~\(download) GB download; \(memory) GB memory recommended"

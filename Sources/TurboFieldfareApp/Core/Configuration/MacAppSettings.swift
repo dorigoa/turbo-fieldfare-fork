@@ -255,6 +255,10 @@ struct MacAppSettings: Codable, Equatable, Sendable {
                   let topP = topPQwen36 else { return variant.defaultSampling }
             return AppSamplingValues(temperature: temperature, topKEnabled: topKEnabled, topK: topK,
                                      topPEnabled: topPEnabled, topP: topP)
+        case .qwen4:
+            // No Qwen4 keys yet (S27 adds them): the family default, never
+            // the Gemma or Qwen3.6 saved values.
+            return variant.defaultSampling
         }
     }
 
@@ -284,6 +288,10 @@ struct MacAppSettings: Codable, Equatable, Sendable {
             topKQwen36 = values.topK
             topPEnabledQwen36 = values.topPEnabled
             topPQwen36 = values.topP
+        case .qwen4:
+            // No Qwen4 keys yet (S27 adds them): writing does nothing rather
+            // than touching another family's saved values.
+            break
         }
     }
 
@@ -295,6 +303,10 @@ struct MacAppSettings: Codable, Equatable, Sendable {
         switch variant {
         case .int4, .int8: true
         case .qwen36: thinkingEnabledQwen36 ?? true
+        case .qwen4:
+            // No Qwen4 key yet (S27 adds it): the family runs with its
+            // thinking frame open, the same answer as an unset key.
+            true
         }
     }
 
@@ -306,6 +318,7 @@ struct MacAppSettings: Codable, Equatable, Sendable {
         switch variant {
         case .int4, .int8: break
         case .qwen36: thinkingEnabledQwen36 = enabled ? nil : false
+        case .qwen4: break
         }
     }
 
@@ -316,6 +329,9 @@ struct MacAppSettings: Codable, Equatable, Sendable {
         switch variant {
         case .int4, .int8: .unbounded
         case .qwen36: reasoningDepthQwen36 ?? AppReasoningDepth.familyDefault
+        case .qwen4:
+            // No Qwen4 key yet (S27 adds it): the family default.
+            AppReasoningDepth.familyDefault
         }
     }
 
@@ -328,6 +344,7 @@ struct MacAppSettings: Codable, Equatable, Sendable {
         case .int4, .int8: break
         case .qwen36:
             reasoningDepthQwen36 = depth == AppReasoningDepth.familyDefault ? nil : depth
+        case .qwen4: break
         }
     }
 
@@ -337,6 +354,10 @@ struct MacAppSettings: Codable, Equatable, Sendable {
         case .int4: selectedModelPath
         case .int8: selectedModelPathInt8
         case .qwen36: selectedModelPathQwen36
+        case .qwen4:
+            // No Qwen4 location key yet (S27 adds it): never another
+            // family's saved path.
+            nil
         }
     }
 
@@ -345,6 +366,7 @@ struct MacAppSettings: Codable, Equatable, Sendable {
         case .int4: selectedModelPath = path
         case .int8: selectedModelPathInt8 = path
         case .qwen36: selectedModelPathQwen36 = path
+        case .qwen4: break
         }
     }
 
