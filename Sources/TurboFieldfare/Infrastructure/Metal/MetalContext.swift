@@ -154,6 +154,9 @@ public final class MetalContext: @unchecked Sendable {
         "qwen_deltanet",
         "qwen_attention",
         "qwen_moe",
+        // Qwen4 modules (plan D4). Appended last: they define only their
+        // own `qwen4_`-prefixed kernels and share no helpers.
+        "qwen4_hyper",
     ]
 
     /// Bundle locations for runtime shader modules.
@@ -182,6 +185,7 @@ public final class MetalContext: @unchecked Sendable {
         "qwen_deltanet": "Metal/Qwen",
         "qwen_attention": "Metal/Qwen",
         "qwen_moe": "Metal/Qwen",
+        "qwen4_hyper": "Metal/Qwen4",
     ]
 
     private static func shaderURL(module: String) -> URL? {
