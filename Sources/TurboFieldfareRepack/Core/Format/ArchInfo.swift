@@ -32,14 +32,20 @@ struct ArchInfo: Sendable, Equatable {
     var qwen35: GTurboManifestQwen35V1? = nil
 
     /// Parses a checkpoint `config.json`. Configs whose root `model_type` is
-    /// `qwen3_5_moe` go to the separate Qwen reader (S5); every other config
-    /// keeps the untouched Gemma path.
+    /// `qwen3_5_moe` go to the separate Qwen reader (S5), `qwen4_moe` to the
+    /// Qwen4 reader (migration S5); every other config keeps the untouched
+    /// Gemma path.
     static func load(configPath: String) throws -> ArchInfo {
         let data = try Data(contentsOf: URL(fileURLWithPath: configPath))
         let root = try JSONSerialization.jsonObject(with: data)
         if let object = root as? [String: Any],
-           (object["model_type"] as? String) == GTurboModelFamily.qwen35Moe.rawValue {
-            return try loadQwen35(root: object, configPath: configPath)
+           let modelType = object["model_type"] as? String {
+            if modelType == GTurboModelFamily.qwen35Moe.rawValue {
+                return try loadQwen35(root: object, configPath: configPath)
+            }
+            if modelType == GTurboModelFamily.qwen4Moe.rawValue {
+                return try loadQwen4(root: object, configPath: configPath)
+            }
         }
         return try loadGemma(object: root, configPath: configPath)
     }
