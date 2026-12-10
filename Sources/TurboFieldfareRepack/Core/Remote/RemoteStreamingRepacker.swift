@@ -1,4 +1,5 @@
 import Foundation
+import TurboFieldfareFormat
 public struct RemoteStreamingRepackOptions: Sendable {
     public let repoID: String
     public let revision: String
@@ -443,7 +444,7 @@ public final class RemoteStreamingRepacker {
             tokenizerFiles["config.json"] = config.size
         }
         let pinned = remote.pinned(commit: snapshot.resolvedCommit)
-        for file in Self.tokenizerSidecars {
+        for file in Self.tokenizerSidecars(modelFamily: snapshot.arch.modelFamily) {
             try Task.checkCancellation()
             do {
                 let info = try await pinned.resolveFileInfo(filename: file.name, audit: audit)
@@ -458,14 +459,29 @@ public final class RemoteStreamingRepacker {
                                             tokenizerFiles: tokenizerFiles)
     }
 
-    /// Tokenizer files copied into `tokenizer/`, with their size caps.
-    private static let tokenizerSidecars: [(name: String, cap: UInt64, required: Bool)] = [
-        ("tokenizer.json", 64 * 1024 * 1024, true),
-        ("tokenizer_config.json", 4 * 1024 * 1024, true),
-        ("special_tokens_map.json", 1 * 1024 * 1024, false),
-        ("chat_template.jinja", 4 * 1024 * 1024, false),
-        ("chat_template.json", 4 * 1024 * 1024, false),
-    ]
+    /// Tokenizer files copied into `tokenizer/`, with their size caps,
+    /// selected by model family (S6 step 2). Qwen4 installs exactly the four
+    /// C6 files, all required: the checkpoint pins them and the runtime
+    /// tokenizer folder must hold all four. Every other family keeps the
+    /// historical list byte-for-byte.
+    private static func tokenizerSidecars(modelFamily: String?)
+        -> [(name: String, cap: UInt64, required: Bool)] {
+        if modelFamily == GTurboModelFamily.qwen4Moe.rawValue {
+            return [
+                ("tokenizer.json", 64 * 1024 * 1024, true),
+                ("tokenizer_config.json", 4 * 1024 * 1024, true),
+                ("chat_template.jinja", 4 * 1024 * 1024, true),
+                ("generation_config.json", 1 * 1024 * 1024, true),
+            ]
+        }
+        return [
+            ("tokenizer.json", 64 * 1024 * 1024, true),
+            ("tokenizer_config.json", 4 * 1024 * 1024, true),
+            ("special_tokens_map.json", 1 * 1024 * 1024, false),
+            ("chat_template.jinja", 4 * 1024 * 1024, false),
+            ("chat_template.json", 4 * 1024 * 1024, false),
+        ]
+    }
 
     private func validateOptions() throws {
         guard options.rangeChunkBytes > 0,
@@ -609,7 +625,7 @@ public final class RemoteStreamingRepacker {
         }
 
         let pinned = remote.pinned(commit: snapshot.resolvedCommit)
-        for file in Self.tokenizerSidecars {
+        for file in Self.tokenizerSidecars(modelFamily: snapshot.arch.modelFamily) {
             try Task.checkCancellation()
             let info: RemoteFileInfo
             do {
