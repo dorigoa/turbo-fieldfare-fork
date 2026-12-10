@@ -467,6 +467,13 @@ private func run(_ values: [String]) async -> Int32 {
 
     guard let output = arguments.output else { return 2 }
     let variant = arguments.installVariant
+    // The catalog pins Qwen4 so the source is known and identity lookups
+    // work; the repack path itself lands in S6, which removes this guard.
+    // Refuse install and dry run before any planning, state read or request.
+    if variant == .qwen4 {
+        printError("Qwen4 installation is not implemented yet")
+        return 1
+    }
     let installOptions = variant.installOptions(
         outputDirectory: URL(fileURLWithPath: output),
         overwrite: arguments.overwrite,

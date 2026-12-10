@@ -37,11 +37,26 @@ struct RepackCLITests {
         #expect(!FileManager.default.fileExists(atPath: output))
     }
 
+    /// S4 pins the Qwen4 catalog entry but refuses its install until the
+    /// repack lands in S6: the guard fires before any planning or request,
+    /// for both the install and the dry run, and leaves nothing behind.
+    @Test func qwen4InstallAndDryRunAreRefusedBeforeNetwork() throws {
+        for extra in [[], ["--dry-run"]] {
+            let output = temporaryOutput("qwen4-refused")
+            defer { clean(output) }
+            let result = try run(["--output", output, "--variant", "qwen4"] + extra)
+
+            #expect(result.status == 1)
+            #expect(result.stderr.contains("Qwen4 installation is not implemented yet"))
+            #expect(!FileManager.default.fileExists(atPath: output))
+        }
+    }
+
     /// The help lists the new pin and still marks only 4-bit as the default.
     @Test func helpListsQwen36AndKeepsFourBitAsTheDefault() throws {
         let result = try run(["--help"])
         #expect(result.status == 0)
-        #expect(result.stdout.contains("--variant int4|int8|qwen36"))
+        #expect(result.stdout.contains("--variant int4|int8|qwen36|qwen4"))
         let lines = result.stdout.split(separator: "\n")
         let int4Line = try #require(lines.first { $0.hasPrefix("  int4 ") })
         #expect(int4Line.contains(", default)"))
