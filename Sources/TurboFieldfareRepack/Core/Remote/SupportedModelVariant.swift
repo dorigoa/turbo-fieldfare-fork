@@ -159,6 +159,13 @@ public enum SupportedModelVariant: String, CaseIterable, Codable, Sendable {
         allCases.filter { $0.family == nil }
     }
 
+    /// The catalog entries the app's model selectors list. Qwen4 is pinned
+    /// but not selectable there until S27 lifts this filter; Gemma and
+    /// Qwen3.6 stay visible (`gemma4Variants` would hide Qwen3.6 too).
+    public static var appPickerVariants: [SupportedModelVariant] {
+        allCases.filter { $0 != .qwen4 }
+    }
+
     /// The manifest model family this variant installs (C1). `nil` is Gemma 4,
     /// the family v1 shipped with: a manifest without `modelFamily` is Gemma,
     /// so the Gemma variants keep declaring nothing.

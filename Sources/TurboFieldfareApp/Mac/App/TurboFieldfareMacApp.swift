@@ -221,9 +221,9 @@ struct TurboFieldfareMacApp: App {
                 // Each variant keeps its own location, download and memory
                 // admission; switching unloads the model and opens the other
                 // variant's install, or its install screen if there is none.
-                // Every catalog entry is selectable here, Qwen3.6 included.
+                // Qwen4 is in the catalog but not selectable here yet (S27).
                 Picker("Model", selection: modelVariantBinding) {
-                    ForEach(AppModelVariant.allCases, id: \.self) { variant in
+                    ForEach(AppModelVariant.appPickerVariants, id: \.self) { variant in
                         Text(variant.shortLabel).tag(variant)
                             .accessibilityIdentifier(AccessibilityID.modelVariantOption(variant))
                     }
