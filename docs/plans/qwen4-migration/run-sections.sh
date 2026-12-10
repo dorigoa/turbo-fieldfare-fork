@@ -4,8 +4,19 @@
 # processo `claude -p` nuovo: il contesto riparte sempre da zero.
 #
 # Uso, dalla radice del repository, sul branch qwen4-support:
-#   docs/plans/qwen4-migration/run-sections.sh S10       # da S10 fino al prossimo ⛔
-#   docs/plans/qwen4-migration/run-sections.sh S10 S12   # da S10 a S12
+#   docs/plans/qwen4-migration/run-sections.sh S10                # da S10 fino al prossimo ⛔
+#   docs/plans/qwen4-migration/run-sections.sh S10 S12            # da S10 a S12
+#   docs/plans/qwen4-migration/run-sections.sh --llm strata S10   # con Strata sul PC
+#   docs/plans/qwen4-migration/run-sections.sh --llm mac S10      # con il Mac (default)
+#
+# Modello dell'agente (--llm NOME, prima o dopo le sezioni):
+#   mac     (default) llama-server sul Mac Studio, profilo
+#           ~/.claude/macsutdio-local.json.
+#   strata  Strata sul PC Ubuntu (anche --llm pc), profilo
+#           ~/.claude/ubuntuhost-local-qwen4.json.
+# Il runner non avvia né ferma il server: deve già rispondere all'indirizzo
+# ANTHROPIC_BASE_URL del profilo. QWEN_SETTINGS=FILE sostituisce il profilo
+# scelto con --llm.
 #
 # Se una sezione si interrompe a metà, la riprende finché fa progressi
 # (nuovi commit o file modificati). Se Claude CLI finisce con un errore (per
@@ -27,10 +38,9 @@
 #   - un controllo iniziale fallisce (branch, working tree, server, altra sessione).
 # Le sezioni già "Completata" vengono saltate.
 #
-# Variabili: QWEN_SETTINGS (default ~/.claude/macsutdio-local.json, il modello
-# MLX del Mac Studio), MAX_STALLS
-# (default 3), MAX_ATTEMPTS (default 20), MAX_NUDGES (default 5),
-# ERROR_PAUSE (default 60), QWEN_RUNNER_NOTIFY=0 per niente notifiche di macOS.
+# Variabili: QWEN_SETTINGS (vedi sopra), MAX_STALLS (default 3), MAX_ATTEMPTS
+# (default 20), MAX_NUDGES (default 5), ERROR_PAUSE (default 60),
+# QWEN_RUNNER_NOTIFY=0 per niente notifiche di macOS.
 # Log completi: scratch/logs/runner/ (un file .jsonl per tentativo).
 #
 # I comandi che l'agente può usare sono in ALLOW. Se un tentativo stampa
@@ -43,7 +53,10 @@ PLAN=docs/plans/qwen4-migration-plan.md
 REPORTS=docs/plans/qwen4-migration/reports
 TOOLS=docs/plans/qwen4-migration/tools
 LOGDIR=scratch/logs/runner
-SETTINGS=${QWEN_SETTINGS:-$HOME/.claude/macsutdio-local.json}
+MAC_SETTINGS=$HOME/.claude/macsutdio-local.json
+STRATA_SETTINGS=$HOME/.claude/ubuntuhost-local-qwen4.json
+LLM=mac            # mac | strata (--llm)
+SETTINGS=""        # il profilo di Claude CLI, scelto dopo gli argomenti
 MAX_STALLS=${MAX_STALLS:-${MAX_RESUMES:-3}}
 MAX_ATTEMPTS=${MAX_ATTEMPTS:-20}
 MAX_NUDGES=${MAX_NUDGES:-5}
@@ -324,9 +337,25 @@ run_claude() { # $1 = numero della sezione, $2 = prompt, $3 = sessione da contin
 
 # --- Controlli iniziali ---------------------------------------------------
 
-if [ $# -lt 1 ] || [ $# -gt 2 ]; then
-  sed -n '2,26p' "$0"; exit 2
-fi
+usage() { awk 'NR > 1 { if (!/^#/) exit; print }' "$0"; exit 2; }
+
+args=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --llm) [ $# -ge 2 ] || usage; LLM=$2; shift 2 ;;
+    --llm=*) LLM=${1#--llm=}; shift ;;
+    -*) echo "opzione sconosciuta: $1" >&2; usage ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+set -- ${args[@]+"${args[@]}"}
+case $LLM in
+  mac) SETTINGS=$MAC_SETTINGS ;;
+  strata|pc) LLM=strata; SETTINGS=$STRATA_SETTINGS ;;
+  *) echo "--llm vuole mac o strata, non \"$LLM\"" >&2; usage ;;
+esac
+SETTINGS=${QWEN_SETTINGS:-$SETTINGS}
+if [ $# -lt 1 ] || [ $# -gt 2 ]; then usage; fi
 cd "$(git rev-parse --show-toplevel 2>/dev/null)" || stop "non sono in un repository git"
 start=$(parse_section "$1") || exit 1
 end=$(parse_section "${2:-S$LAST_SECTION}") || exit 1
@@ -340,7 +369,7 @@ for v in $(env | sed -n -E 's/^((ANTHROPIC_|CLAUDE_CODE_|CLAUDE_AGENT_SDK_)[A-Za
 done
 
 [ -f "$PLAN" ] || stop "manca $PLAN"
-[ -f "$SETTINGS" ] || stop "manca il profilo $SETTINGS (imposta QWEN_SETTINGS)"
+[ -f "$SETTINGS" ] || stop "manca il profilo $SETTINGS (--llm $LLM; un altro file con QWEN_SETTINGS)"
 command -v claude >/dev/null || stop "claude non è nel PATH"
 [ "$(git rev-parse --abbrev-ref HEAD)" = "$BRANCH" ] || stop "il branch attivo non è $BRANCH"
 if pgrep -f -- "--settings $SETTINGS" >/dev/null 2>&1; then
@@ -348,7 +377,7 @@ if pgrep -f -- "--settings $SETTINGS" >/dev/null 2>&1; then
 fi
 url=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("env", {}).get("ANTHROPIC_BASE_URL", ""))' "$SETTINGS" 2>/dev/null)
 if [ -n "$url" ] && [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$url")" = 000 ]; then
-  stop "il server del modello $url non risponde"
+  stop "il server del modello ($LLM) $url non risponde: il runner non lo avvia, deve essere già su"
 fi
 
 mkdir -p "$LOGDIR"
@@ -359,7 +388,7 @@ caffeinate -i -w $$ >/dev/null 2>&1 &   # il Mac non va in stop finché lo scrip
 
 # --- Sezioni --------------------------------------------------------------
 
-say "Sezioni S${start}–S${end}, branch $BRANCH, profilo $SETTINGS, stop dopo $MAX_STALLS riprese senza progressi o $MAX_ATTEMPTS tentativi"
+say "Sezioni S${start}–S${end}, branch $BRANCH, modello $LLM (${url:-indirizzo predefinito}), profilo $SETTINGS, stop dopo $MAX_STALLS riprese senza progressi o $MAX_ATTEMPTS tentativi"
 for n in $(seq "$start" "$end"); do
   st=$(status_of "$n")
   case $st in Completata*) say "S$n è già completata: la salto"; continue ;; esac
