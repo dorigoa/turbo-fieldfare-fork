@@ -9,8 +9,8 @@ import json
 import sys
 from pathlib import Path
 
-RECORDS = 440
-KEY_ITEM = 217
+RECORDS = 276
+KEY_ITEM = 138
 
 
 def record_code(i: int) -> int:
