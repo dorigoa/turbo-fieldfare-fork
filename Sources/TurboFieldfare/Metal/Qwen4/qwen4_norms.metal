@@ -52,6 +52,30 @@ static inline float qwen4_norm_block_sum_sq(device const half* x,
     return partial[0];
 }
 
+// Two-stage simd tree reducing each thread's local accumulator. Broadcast
+// to every thread of the threadgroup via slot 0 (qwen4_norm_block_sum_sq
+// uses the same tail after its own accumulation loop).
+static inline float qwen4_norm_block_reduce(float acc,
+                                            uint  simd_lane_id,
+                                            uint  simd_group_id,
+                                            uint  simdgroups,
+                                            threadgroup float* partial) {
+    acc = simd_sum(acc);
+    if (simd_lane_id == 0) {
+        partial[simd_group_id] = acc;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (simd_group_id == 0) {
+        float t = (simd_lane_id < simdgroups) ? partial[simd_lane_id] : 0.0f;
+        t = simd_sum(t);
+        if (simd_lane_id == 0) {
+            partial[0] = t;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    return partial[0];
+}
+
 // ----------------------------------------------------------------------------
 // Gated per-head RMSNorm with a sigmoid gate (DeltaNet output norm, 3.5):
 // Grid.x = head, grid.y = token.
@@ -97,4 +121,44 @@ void qwen4_gated_rmsnorm_sigmoid(
         float v = float(oh[i]) * inv * float(weight[i]);
         yh[i] = half(v / (1.0f + exp(-float(zh[i]))));
     }
+}
+// ----------------------------------------------------------------------------
+// BF16 matrix-vector product with an FP32 result (MoE router logits, 3.5
+// "Blocco MoE": logit = W_gate * x, W_gate BF16 [m][n], accumulo FP32).
+// Grid.x = output row i, grid.y = token t; one threadgroup of 256 threads
+// reduces one row.
+//
+//   y[t * m + i] = sum_j w[i * n + j] * x[t * n + j]   (FP32 accumulation)
+//
+// `w` is row-major [m][n] BF16; `x` is [tokens][n] FP16 (the GR/attention
+// output); `y` is [tokens][m] FP32 — the router consumes it directly, with
+// no FP16 narrowing (the Qwen3.6 router reads FP16 logits instead).
+// ----------------------------------------------------------------------------
+[[kernel, max_total_threads_per_threadgroup(256)]]
+void qwen4_gemv_bf16_f32(
+    device const bfloat* w          [[buffer(0)]],   // [m * n] BF16 row-major
+    device const half*   x          [[buffer(1)]],   // [tokens * n] FP16
+    device       float*  y          [[buffer(2)]],   // [tokens * m] FP32
+    constant     uint&   m          [[buffer(3)]],
+    constant     uint&   n          [[buffer(4)]],
+    uint2 row_token      [[threadgroup_position_in_grid]],
+    uint2 tid2           [[thread_position_in_threadgroup]],
+    uint2 tsize2         [[threads_per_threadgroup]],
+    uint  simd_lane_id   [[thread_index_in_simdgroup]],
+    uint  simd_group_id  [[simdgroup_index_in_threadgroup]],
+    uint  simdgroups     [[simdgroups_per_threadgroup]]
+) {
+    threadgroup float partial[kQwen4NormMaxSimdGroups];
+    const uint row   = row_token.x;
+    const uint token = row_token.y;
+    device const bfloat* wr = w + size_t(row) * n;
+    device const half*   xr = x + size_t(token) * n;
+
+    float acc = 0.0f;
+    for (uint j = tid2.x; j < n; j += tsize2.x) {
+        acc = fma(float(wr[j]), float(xr[j]), acc);
+    }
+    y[size_t(token) * m + row] = qwen4_norm_block_reduce(acc, simd_lane_id,
+                                                         simd_group_id,
+                                                         simdgroups, partial);
 }

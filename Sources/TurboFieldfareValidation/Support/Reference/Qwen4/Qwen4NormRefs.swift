@@ -48,4 +48,31 @@ public enum Qwen4NormRef {
         }
         return out
     }
+
+    /// BF16 matrix-vector product with an FP32 result (3.5 "Blocco MoE",
+    /// router logits): `y[t * m + i] = sum_j w[i * n + j] * x[t * n + j]`.
+    ///
+    /// `w` is row-major `[m][n]` (BF16-rounded by the caller), `x` is
+    /// `[tokens][n]` (FP16-rounded by the caller), the result is `[tokens]
+    /// [m]` FP32. Accumulation in `Double` here, `fma` chains in FP32 in
+    /// the kernel.
+    public static func gemvBf16F32(w: [Float],
+                                   x: [Float],
+                                   m: Int,
+                                   n: Int) -> [Float] {
+        precondition(w.count == m * n)
+        precondition(x.count % n == 0)
+        let tokens = x.count / n
+        var out = [Float](repeating: 0, count: tokens * m)
+        for t in 0..<tokens {
+            for i in 0..<m {
+                var acc: Double = 0
+                for j in 0..<n {
+                    acc += Double(w[i * n + j]) * Double(x[t * n + j])
+                }
+                out[t * m + i] = Float(acc)
+            }
+        }
+        return out
+    }
 }
