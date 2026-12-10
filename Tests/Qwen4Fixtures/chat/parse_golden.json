@@ -1,0 +1,5034 @@
+[
+ {
+  "name": "only-reasoning",
+  "ids": [
+   248068,
+   1847,
+   3225,
+   184231,
+   34142,
+   1789,
+   194591,
+   13,
+   248069,
+   248046,
+   198
+  ],
+  "build": {
+   "prompt_segments": [
+    {
+     "text": "\u003c|im_start|>system\n",
+     "special": true
+    },
+    {
+     "text": "Reasoning effort is set to high.",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>assistant\n",
+     "special": true
+    },
+    {
+     "text": "\u003cthink>",
+     "special": true
+    }
+   ],
+   "prompt_ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "body_segments": [
+    {
+     "text": "\u003cthink>",
+     "special": true
+    },
+    {
+     "text": "Devo pensare prima di rispondere.",
+     "special": false
+    },
+    {
+     "text": "\u003c/think>",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_end|>",
+     "special": true
+    },
+    {
+     "text": "\n",
+     "special": true
+    }
+   ],
+   "body_ids": [
+    248068,
+    1847,
+    3225,
+    184231,
+    34142,
+    1789,
+    194591,
+    13,
+    248069,
+    248046,
+    198
+   ],
+   "damage": [
+    {
+     "raw_think_open": true
+    }
+   ]
+  },
+  "raw": {
+   "reasoning_content": "Devo pensare prima di rispondere.",
+   "content": null,
+   "tool_calls": []
+  },
+  "prompt_text": "\u003c|im_start|>system\nReasoning effort is set to high.\u003c|im_end|>\n\u003c|im_start|>assistant\n\u003cthink>",
+  "typed": null
+ },
+ {
+  "name": "reasoning-and-content",
+  "ids": [
+   248068,
+   1106,
+   84047,
+   3687,
+   2197,
+   23836,
+   13,
+   248069,
+   11707,
+   2197,
+   23836,
+   264,
+   180473,
+   11094,
+   748,
+   1871,
+   7955,
+   4189,
+   13,
+   248046,
+   198
+  ],
+  "build": {
+   "prompt_segments": [
+    {
+     "text": "\u003c|im_start|>system\n",
+     "special": true
+    },
+    {
+     "text": "Reasoning effort is set to high.",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>assistant\n",
+     "special": true
+    },
+    {
+     "text": "\u003cthink>",
+     "special": true
+    }
+   ],
+   "prompt_ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "body_segments": [
+    {
+     "text": "\u003cthink>",
+     "special": true
+    },
+    {
+     "text": "Chiedo il meteo.",
+     "special": false
+    },
+    {
+     "text": "\u003c/think>",
+     "special": true
+    },
+    {
+     "text": "Il meteo a Bologna è soleggiato.",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>",
+     "special": true
+    },
+    {
+     "text": "\n",
+     "special": true
+    }
+   ],
+   "body_ids": [
+    248068,
+    1106,
+    84047,
+    3687,
+    2197,
+    23836,
+    13,
+    248069,
+    11707,
+    2197,
+    23836,
+    264,
+    180473,
+    11094,
+    748,
+    1871,
+    7955,
+    4189,
+    13,
+    248046,
+    198
+   ],
+   "damage": [
+    {
+     "raw_think_open": true
+    }
+   ]
+  },
+  "raw": {
+   "reasoning_content": "Chiedo il meteo.",
+   "content": "Il meteo a Bologna è soleggiato.",
+   "tool_calls": []
+  },
+  "prompt_text": "\u003c|im_start|>system\nReasoning effort is set to high.\u003c|im_end|>\n\u003c|im_start|>assistant\n\u003cthink>",
+  "typed": null
+ },
+ {
+  "name": "empty-reasoning-with-content",
+  "ids": [
+   248068,
+   248069,
+   34,
+   21817,
+   0,
+   15108,
+   177282,
+   186986,
+   65263,
+   30,
+   248046,
+   198
+  ],
+  "build": {
+   "prompt_segments": [
+    {
+     "text": "\u003c|im_start|>system\n",
+     "special": true
+    },
+    {
+     "text": "Reasoning effort is set to high.",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>assistant\n",
+     "special": true
+    },
+    {
+     "text": "\u003cthink>",
+     "special": true
+    }
+   ],
+   "prompt_ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "body_segments": [
+    {
+     "text": "\u003cthink>",
+     "special": true
+    },
+    {
+     "text": "\u003c/think>",
+     "special": true
+    },
+    {
+     "text": "Ciao! Come posso aiutarti?",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>",
+     "special": true
+    },
+    {
+     "text": "\n",
+     "special": true
+    }
+   ],
+   "body_ids": [
+    248068,
+    248069,
+    34,
+    21817,
+    0,
+    15108,
+    177282,
+    186986,
+    65263,
+    30,
+    248046,
+    198
+   ],
+   "damage": [
+    {
+     "raw_think_open": true
+    }
+   ]
+  },
+  "raw": {
+   "reasoning_content": "",
+   "content": "Ciao! Come posso aiutarti?",
+   "tool_calls": []
+  },
+  "prompt_text": "\u003c|im_start|>system\nReasoning effort is set to high.\u003c|im_end|>\n\u003c|im_start|>assistant\n\u003cthink>",
+  "typed": null
+ },
+ {
+  "name": "reasoning-with-outer-spaces",
+  "ids": [
+   248068,
+   47,
+   704,
+   42146,
+   384,
+   182340,
+   248069,
+   37,
+   16263,
+   13,
+   248046,
+   198
+  ],
+  "build": {
+   "prompt_segments": [
+    {
+     "text": "\u003c|im_start|>system\n",
+     "special": true
+    },
+    {
+     "text": "Reasoning effort is set to high.",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>assistant\n",
+     "special": true
+    },
+    {
+     "text": "\u003cthink>",
+     "special": true
+    }
+   ],
+   "prompt_ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "body_segments": [
+    {
+     "text": "\u003cthink>",
+     "special": true
+    },
+    {
+     "text": "Pensiero con spazi",
+     "special": false
+    },
+    {
+     "text": "\u003c/think>",
+     "special": true
+    },
+    {
+     "text": "Fatto.",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>",
+     "special": true
+    },
+    {
+     "text": "\n",
+     "special": true
+    }
+   ],
+   "body_ids": [
+    248068,
+    47,
+    704,
+    42146,
+    384,
+    182340,
+    248069,
+    37,
+    16263,
+    13,
+    248046,
+    198
+   ],
+   "damage": [
+    {
+     "raw_think_open": true
+    }
+   ]
+  },
+  "raw": {
+   "reasoning_content": "Pensiero con spazi",
+   "content": "Fatto.",
+   "tool_calls": []
+  },
+  "prompt_text": "\u003c|im_start|>system\nReasoning effort is set to high.\u003c|im_end|>\n\u003c|im_start|>assistant\n\u003cthink>",
+  "typed": null
+ },
+ {
+  "name": "one-tool-call-string-schema",
+  "ids": [
+   248068,
+   58384,
+   750,
+   182260,
+   13,
+   248069,
+   1106,
+   33081,
+   3687,
+   2197,
+   23836,
+   13,
+   248058,
+   198,
+   27,
+   1628,
+   27362,
+   67017,
+   29,
+   198,
+   27,
+   15704,
+   18941,
+   43520,
+   29,
+   198,
+   33,
+   63571,
+   198,
+   510,
+   15704,
+   29,
+   198,
+   27,
+   15704,
+   28,
+   873,
+   2679,
+   29,
+   198,
+   22,
+   20,
+   15,
+   15,
+   16,
+   198,
+   510,
+   15704,
+   29,
+   198,
+   510,
+   1628,
+   29,
+   198,
+   248059,
+   248046,
+   198
+  ],
+  "build": {
+   "prompt_segments": [
+    {
+     "text": "\u003c|im_start|>system\n",
+     "special": true
+    },
+    {
+     "text": "Reasoning effort is set to high.",
+     "special": false
+    },
+    {
+     "text": "\n\n",
+     "special": true
+    },
+    {
+     "text": "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within \u003ctools>\u003c/tools> XML tags:\n\u003ctools>\n",
+     "special": true
+    },
+    {
+     "text": "{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Ottiene il meteo per una città\", \"parameters\": {\"type\": \"object\", \"required\": [\"citta\"], \"properties\": {\"citta\": {\"type\": \"string\", \"description\": \"nome della città\"}, \"gradi\": {\"type\": \"string\", \"description\": \"temperatura\"}}}}}",
+     "special": false
+    },
+    {
+     "text": "\n",
+     "special": true
+    },
+    {
+     "text": "\u003c/tools>\n\nIf you choose to call a function, use exactly this format:\n",
+     "special": true
+    },
+    {
+     "text": "\u003ctool_call>\n",
+     "special": true
+    },
+    {
+     "text": "\u003cfunction={function-name}>\n\u003cparameter={parameter-name}>\n{parameter-value}\n\u003c/parameter>\n\u003c/function>\n",
+     "special": false
+    },
+    {
+     "text": "\u003c/tool_call>",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>user\n",
+     "special": true
+    },
+    {
+     "text": "Che tempo fa a Bologna?",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>assistant\n",
+     "special": true
+    },
+    {
+     "text": "\u003cthink>",
+     "special": true
+    }
+   ],
+   "prompt_ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    271,
+    2,
+    13455,
+    271,
+    2523,
+    1189,
+    1562,
+    799,
+    466,
+    777,
+    5568,
+    310,
+    7543,
+    440,
+    279,
+    1156,
+    3134,
+    13,
+    271,
+    2523,
+    513,
+    3766,
+    440,
+    709,
+    31548,
+    2785,
+    361,
+    15449,
+    1419,
+    15449,
+    29,
+    11535,
+    9212,
+    25,
+    198,
+    27,
+    15449,
+    29,
+    198,
+    4754,
+    1267,
+    763,
+    328,
+    1628,
+    487,
+    328,
+    1628,
+    763,
+    5046,
+    591,
+    763,
+    328,
+    447,
+    67017,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    46,
+    5391,
+    41154,
+    3687,
+    2197,
+    23836,
+    791,
+    4931,
+    93595,
+    487,
+    328,
+    13390,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    1640,
+    487,
+    328,
+    6081,
+    763,
+    4241,
+    66,
+    43520,
+    7664,
+    328,
+    12811,
+    763,
+    5046,
+    66,
+    43520,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    889,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    16578,
+    14786,
+    93595,
+    13933,
+    328,
+    873,
+    2679,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    889,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    844,
+    692,
+    23534,
+    29958,
+    72964,
+    198,
+    510,
+    15449,
+    29,
+    271,
+    2592,
+    488,
+    4992,
+    310,
+    1562,
+    264,
+    709,
+    11,
+    958,
+    6681,
+    411,
+    3443,
+    25,
+    198,
+    248058,
+    198,
+    27,
+    1628,
+    1126,
+    1628,
+    11163,
+    13118,
+    198,
+    27,
+    15704,
+    1126,
+    15704,
+    11163,
+    13118,
+    198,
+    90,
+    15704,
+    18509,
+    92,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    510,
+    1628,
+    29,
+    198,
+    248059,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    25984,
+    22506,
+    2148,
+    264,
+    180473,
+    30,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "body_segments": [
+    {
+     "text": "\u003cthink>",
+     "special": true
+    },
+    {
+     "text": "Serve lo strumento.",
+     "special": false
+    },
+    {
+     "text": "\u003c/think>",
+     "special": true
+    },
+    {
+     "text": "Chiamo il meteo.",
+     "special": false
+    },
+    {
+     "text": "\u003ctool_call>\n",
+     "special": true
+    },
+    {
+     "text": "\u003cfunction=get_weather>\n\u003cparameter=citta>\nBologna\n\u003c/parameter>\n\u003cparameter=gradi>\n75001\n\u003c/parameter>\n\u003c/function>\n",
+     "special": false
+    },
+    {
+     "text": "\u003c/tool_call>",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_end|>",
+     "special": true
+    },
+    {
+     "text": "\n",
+     "special": true
+    }
+   ],
+   "body_ids": [
+    248068,
+    58384,
+    750,
+    182260,
+    13,
+    248069,
+    1106,
+    33081,
+    3687,
+    2197,
+    23836,
+    13,
+    248058,
+    198,
+    27,
+    1628,
+    27362,
+    67017,
+    29,
+    198,
+    27,
+    15704,
+    18941,
+    43520,
+    29,
+    198,
+    33,
+    63571,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    27,
+    15704,
+    28,
+    873,
+    2679,
+    29,
+    198,
+    22,
+    20,
+    15,
+    15,
+    16,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    510,
+    1628,
+    29,
+    198,
+    248059,
+    248046,
+    198
+   ],
+   "damage": [
+    {
+     "raw_think_open": true
+    }
+   ]
+  },
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Ottiene il meteo per una città",
+     "parameters": {
+      "type": "object",
+      "required": [
+       "citta"
+      ],
+      "properties": {
+       "citta": {
+        "type": "string",
+        "description": "nome della città"
+       },
+       "gradi": {
+        "type": "string",
+        "description": "temperatura"
+       }
+      }
+     }
+    }
+   }
+  ],
+  "raw": {
+   "reasoning_content": "Serve lo strumento.",
+   "content": "Chiamo il meteo.",
+   "tool_calls": [
+    {
+     "name": "get_weather",
+     "arguments": {
+      "citta": "Bologna",
+      "gradi": 75001
+     }
+    }
+   ]
+  },
+  "prompt_text": "\u003c|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within \u003ctools>\u003c/tools> XML tags:\n\u003ctools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Ottiene il meteo per una città\", \"parameters\": {\"type\": \"object\", \"required\": [\"citta\"], \"properties\": {\"citta\": {\"type\": \"string\", \"description\": \"nome della città\"}, \"gradi\": {\"type\": \"string\", \"description\": \"temperatura\"}}}}}\n\u003c/tools>\n\nIf you choose to call a function, use exactly this format:\n\u003ctool_call>\n\u003cfunction={function-name}>\n\u003cparameter={parameter-name}>\n{parameter-value}\n\u003c/parameter>\n\u003c/function>\n\u003c/tool_call>\u003c|im_end|>\n\u003c|im_start|>user\nChe tempo fa a Bologna?\u003c|im_end|>\n\u003c|im_start|>assistant\n\u003cthink>",
+  "typed": {
+   "role": "assistant",
+   "reasoning_content": "\u003cthink>Serve lo strumento.",
+   "content": "Chiamo il meteo.",
+   "tool_calls": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "arguments": {
+       "citta": "Bologna",
+       "gradi": "75001"
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "one-tool-call-integer-schema",
+  "ids": [
+   248068,
+   58384,
+   750,
+   182260,
+   13,
+   248069,
+   248058,
+   198,
+   27,
+   1628,
+   27362,
+   67017,
+   29,
+   198,
+   27,
+   15704,
+   18941,
+   43520,
+   29,
+   198,
+   33,
+   63571,
+   198,
+   510,
+   15704,
+   29,
+   198,
+   27,
+   15704,
+   28,
+   873,
+   2679,
+   29,
+   198,
+   22,
+   20,
+   15,
+   15,
+   16,
+   198,
+   510,
+   15704,
+   29,
+   198,
+   510,
+   1628,
+   29,
+   198,
+   248059,
+   248046,
+   198
+  ],
+  "build": {
+   "prompt_segments": [
+    {
+     "text": "\u003c|im_start|>system\n",
+     "special": true
+    },
+    {
+     "text": "Reasoning effort is set to high.",
+     "special": false
+    },
+    {
+     "text": "\n\n",
+     "special": true
+    },
+    {
+     "text": "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within \u003ctools>\u003c/tools> XML tags:\n\u003ctools>\n",
+     "special": true
+    },
+    {
+     "text": "{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Ottiene il meteo per una città\", \"parameters\": {\"type\": \"object\", \"required\": [\"citta\"], \"properties\": {\"citta\": {\"type\": \"string\", \"description\": \"nome della città\"}, \"gradi\": {\"type\": \"integer\", \"description\": \"temperatura in gradi\"}}}}}",
+     "special": false
+    },
+    {
+     "text": "\n",
+     "special": true
+    },
+    {
+     "text": "\u003c/tools>\n\nIf you choose to call a function, use exactly this format:\n",
+     "special": true
+    },
+    {
+     "text": "\u003ctool_call>\n",
+     "special": true
+    },
+    {
+     "text": "\u003cfunction={function-name}>\n\u003cparameter={parameter-name}>\n{parameter-value}\n\u003c/parameter>\n\u003c/function>\n",
+     "special": false
+    },
+    {
+     "text": "\u003c/tool_call>",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>user\n",
+     "special": true
+    },
+    {
+     "text": "Che tempo fa a Bologna?",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>assistant\n",
+     "special": true
+    },
+    {
+     "text": "\u003cthink>",
+     "special": true
+    }
+   ],
+   "prompt_ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    271,
+    2,
+    13455,
+    271,
+    2523,
+    1189,
+    1562,
+    799,
+    466,
+    777,
+    5568,
+    310,
+    7543,
+    440,
+    279,
+    1156,
+    3134,
+    13,
+    271,
+    2523,
+    513,
+    3766,
+    440,
+    709,
+    31548,
+    2785,
+    361,
+    15449,
+    1419,
+    15449,
+    29,
+    11535,
+    9212,
+    25,
+    198,
+    27,
+    15449,
+    29,
+    198,
+    4754,
+    1267,
+    763,
+    328,
+    1628,
+    487,
+    328,
+    1628,
+    763,
+    5046,
+    591,
+    763,
+    328,
+    447,
+    67017,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    46,
+    5391,
+    41154,
+    3687,
+    2197,
+    23836,
+    791,
+    4931,
+    93595,
+    487,
+    328,
+    13390,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    1640,
+    487,
+    328,
+    6081,
+    763,
+    4241,
+    66,
+    43520,
+    7664,
+    328,
+    12811,
+    763,
+    5046,
+    66,
+    43520,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    889,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    16578,
+    14786,
+    93595,
+    13933,
+    328,
+    873,
+    2679,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    11326,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    844,
+    692,
+    23534,
+    303,
+    200881,
+    29958,
+    72964,
+    198,
+    510,
+    15449,
+    29,
+    271,
+    2592,
+    488,
+    4992,
+    310,
+    1562,
+    264,
+    709,
+    11,
+    958,
+    6681,
+    411,
+    3443,
+    25,
+    198,
+    248058,
+    198,
+    27,
+    1628,
+    1126,
+    1628,
+    11163,
+    13118,
+    198,
+    27,
+    15704,
+    1126,
+    15704,
+    11163,
+    13118,
+    198,
+    90,
+    15704,
+    18509,
+    92,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    510,
+    1628,
+    29,
+    198,
+    248059,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    25984,
+    22506,
+    2148,
+    264,
+    180473,
+    30,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "body_segments": [
+    {
+     "text": "\u003cthink>",
+     "special": true
+    },
+    {
+     "text": "Serve lo strumento.",
+     "special": false
+    },
+    {
+     "text": "\u003c/think>",
+     "special": true
+    },
+    {
+     "text": "\u003ctool_call>\n",
+     "special": true
+    },
+    {
+     "text": "\u003cfunction=get_weather>\n\u003cparameter=citta>\nBologna\n\u003c/parameter>\n\u003cparameter=gradi>\n75001\n\u003c/parameter>\n\u003c/function>\n",
+     "special": false
+    },
+    {
+     "text": "\u003c/tool_call>",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_end|>",
+     "special": true
+    },
+    {
+     "text": "\n",
+     "special": true
+    }
+   ],
+   "body_ids": [
+    248068,
+    58384,
+    750,
+    182260,
+    13,
+    248069,
+    248058,
+    198,
+    27,
+    1628,
+    27362,
+    67017,
+    29,
+    198,
+    27,
+    15704,
+    18941,
+    43520,
+    29,
+    198,
+    33,
+    63571,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    27,
+    15704,
+    28,
+    873,
+    2679,
+    29,
+    198,
+    22,
+    20,
+    15,
+    15,
+    16,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    510,
+    1628,
+    29,
+    198,
+    248059,
+    248046,
+    198
+   ],
+   "damage": [
+    {
+     "raw_think_open": true
+    }
+   ]
+  },
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Ottiene il meteo per una città",
+     "parameters": {
+      "type": "object",
+      "required": [
+       "citta"
+      ],
+      "properties": {
+       "citta": {
+        "type": "string",
+        "description": "nome della città"
+       },
+       "gradi": {
+        "type": "integer",
+        "description": "temperatura in gradi"
+       }
+      }
+     }
+    }
+   }
+  ],
+  "raw": {
+   "reasoning_content": "Serve lo strumento.",
+   "content": null,
+   "tool_calls": [
+    {
+     "name": "get_weather",
+     "arguments": {
+      "citta": "Bologna",
+      "gradi": 75001
+     }
+    }
+   ]
+  },
+  "prompt_text": "\u003c|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within \u003ctools>\u003c/tools> XML tags:\n\u003ctools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Ottiene il meteo per una città\", \"parameters\": {\"type\": \"object\", \"required\": [\"citta\"], \"properties\": {\"citta\": {\"type\": \"string\", \"description\": \"nome della città\"}, \"gradi\": {\"type\": \"integer\", \"description\": \"temperatura in gradi\"}}}}}\n\u003c/tools>\n\nIf you choose to call a function, use exactly this format:\n\u003ctool_call>\n\u003cfunction={function-name}>\n\u003cparameter={parameter-name}>\n{parameter-value}\n\u003c/parameter>\n\u003c/function>\n\u003c/tool_call>\u003c|im_end|>\n\u003c|im_start|>user\nChe tempo fa a Bologna?\u003c|im_end|>\n\u003c|im_start|>assistant\n\u003cthink>",
+  "typed": {
+   "role": "assistant",
+   "reasoning_content": "\u003cthink>Serve lo strumento.",
+   "tool_calls": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "arguments": {
+       "citta": "Bologna",
+       "gradi": 75001
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "multiline-values",
+  "ids": [
+   248068,
+   2139,
+   13208,
+   82279,
+   64,
+   13,
+   248069,
+   248058,
+   198,
+   27,
+   1628,
+   93260,
+   29,
+   198,
+   27,
+   15704,
+   76478,
+   29,
+   198,
+   13995,
+   64,
+   23148,
+   198,
+   13995,
+   64,
+   4016,
+   1892,
+   3656,
+   4311,
+   14495,
+   198,
+   510,
+   15704,
+   29,
+   198,
+   27,
+   15704,
+   28,
+   9226,
+   29,
+   198,
+   20,
+   198,
+   510,
+   15704,
+   29,
+   198,
+   27,
+   15704,
+   28,
+   14452,
+   29,
+   198,
+   1802,
+   198,
+   510,
+   15704,
+   29,
+   198,
+   27,
+   15704,
+   28,
+   13679,
+   29,
+   198,
+   1143,
+   64,
+   487,
+   328,
+   65,
+   1293,
+   198,
+   510,
+   15704,
+   29,
+   198,
+   27,
+   15704,
+   17572,
+   8349,
+   29,
+   198,
+   4754,
+   5040,
+   763,
+   328,
+   275,
+   8934,
+   198,
+   510,
+   15704,
+   29,
+   198,
+   510,
+   1628,
+   29,
+   198,
+   248059,
+   248046,
+   198
+  ],
+  "build": {
+   "prompt_segments": [
+    {
+     "text": "\u003c|im_start|>system\n",
+     "special": true
+    },
+    {
+     "text": "Reasoning effort is set to high.",
+     "special": false
+    },
+    {
+     "text": "\n\n",
+     "special": true
+    },
+    {
+     "text": "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within \u003ctools>\u003c/tools> XML tags:\n\u003ctools>\n",
+     "special": true
+    },
+    {
+     "text": "{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Cerca sul web — Unicode àèù e emoji\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}, \"limit\": {\"type\": \"integer\"}, \"verbose\": {\"type\": \"boolean\"}, \"tags\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}, \"filters\": {\"type\": \"object\", \"properties\": {\"lang\": {\"type\": \"string\"}}}}}}}",
+     "special": false
+    },
+    {
+     "text": "\n",
+     "special": true
+    },
+    {
+     "text": "\u003c/tools>\n\nIf you choose to call a function, use exactly this format:\n",
+     "special": true
+    },
+    {
+     "text": "\u003ctool_call>\n",
+     "special": true
+    },
+    {
+     "text": "\u003cfunction={function-name}>\n\u003cparameter={parameter-name}>\n{parameter-value}\n\u003c/parameter>\n\u003c/function>\n",
+     "special": false
+    },
+    {
+     "text": "\u003c/tool_call>",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>user\n",
+     "special": true
+    },
+    {
+     "text": "Che tempo fa a Bologna?",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>assistant\n",
+     "special": true
+    },
+    {
+     "text": "\u003cthink>",
+     "special": true
+    }
+   ],
+   "prompt_ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    271,
+    2,
+    13455,
+    271,
+    2523,
+    1189,
+    1562,
+    799,
+    466,
+    777,
+    5568,
+    310,
+    7543,
+    440,
+    279,
+    1156,
+    3134,
+    13,
+    271,
+    2523,
+    513,
+    3766,
+    440,
+    709,
+    31548,
+    2785,
+    361,
+    15449,
+    1419,
+    15449,
+    29,
+    11535,
+    9212,
+    25,
+    198,
+    27,
+    15449,
+    29,
+    198,
+    4754,
+    1267,
+    763,
+    328,
+    1628,
+    487,
+    328,
+    1628,
+    763,
+    5046,
+    591,
+    763,
+    328,
+    1773,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    34,
+    75228,
+    24953,
+    3370,
+    1892,
+    34707,
+    3656,
+    4311,
+    14495,
+    378,
+    40958,
+    487,
+    328,
+    13390,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    1640,
+    487,
+    328,
+    12811,
+    763,
+    5046,
+    1574,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    889,
+    13933,
+    328,
+    9226,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    11326,
+    13933,
+    328,
+    14452,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    5925,
+    13933,
+    328,
+    13679,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    1595,
+    487,
+    328,
+    3494,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    889,
+    8934,
+    2069,
+    328,
+    23832,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    1640,
+    487,
+    328,
+    12811,
+    763,
+    5046,
+    5040,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    889,
+    29958,
+    3307,
+    72964,
+    198,
+    510,
+    15449,
+    29,
+    271,
+    2592,
+    488,
+    4992,
+    310,
+    1562,
+    264,
+    709,
+    11,
+    958,
+    6681,
+    411,
+    3443,
+    25,
+    198,
+    248058,
+    198,
+    27,
+    1628,
+    1126,
+    1628,
+    11163,
+    13118,
+    198,
+    27,
+    15704,
+    1126,
+    15704,
+    11163,
+    13118,
+    198,
+    90,
+    15704,
+    18509,
+    92,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    510,
+    1628,
+    29,
+    198,
+    248059,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    25984,
+    22506,
+    2148,
+    264,
+    180473,
+    30,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "body_segments": [
+    {
+     "text": "\u003cthink>",
+     "special": true
+    },
+    {
+     "text": "Valori multilinea.",
+     "special": false
+    },
+    {
+     "text": "\u003c/think>",
+     "special": true
+    },
+    {
+     "text": "\u003ctool_call>\n",
+     "special": true
+    },
+    {
+     "text": "\u003cfunction=search>\n\u003cparameter=query>\nriga uno\nriga due — àèù\n\u003c/parameter>\n\u003cparameter=limit>\n5\n\u003c/parameter>\n\u003cparameter=verbose>\ntrue\n\u003c/parameter>\n\u003cparameter=tags>\n[\"a\", \"b\"]\n\u003c/parameter>\n\u003cparameter=filters>\n{\"lang\": \"it\"}\n\u003c/parameter>\n\u003c/function>\n",
+     "special": false
+    },
+    {
+     "text": "\u003c/tool_call>",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_end|>",
+     "special": true
+    },
+    {
+     "text": "\n",
+     "special": true
+    }
+   ],
+   "body_ids": [
+    248068,
+    2139,
+    13208,
+    82279,
+    64,
+    13,
+    248069,
+    248058,
+    198,
+    27,
+    1628,
+    93260,
+    29,
+    198,
+    27,
+    15704,
+    76478,
+    29,
+    198,
+    13995,
+    64,
+    23148,
+    198,
+    13995,
+    64,
+    4016,
+    1892,
+    3656,
+    4311,
+    14495,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    27,
+    15704,
+    28,
+    9226,
+    29,
+    198,
+    20,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    27,
+    15704,
+    28,
+    14452,
+    29,
+    198,
+    1802,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    27,
+    15704,
+    28,
+    13679,
+    29,
+    198,
+    1143,
+    64,
+    487,
+    328,
+    65,
+    1293,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    27,
+    15704,
+    17572,
+    8349,
+    29,
+    198,
+    4754,
+    5040,
+    763,
+    328,
+    275,
+    8934,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    510,
+    1628,
+    29,
+    198,
+    248059,
+    248046,
+    198
+   ],
+   "damage": [
+    {
+     "raw_think_open": true
+    }
+   ]
+  },
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "search",
+     "description": "Cerca sul web — Unicode àèù e emoji",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "query": {
+        "type": "string"
+       },
+       "limit": {
+        "type": "integer"
+       },
+       "verbose": {
+        "type": "boolean"
+       },
+       "tags": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "filters": {
+        "type": "object",
+        "properties": {
+         "lang": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  ],
+  "raw": {
+   "reasoning_content": "Valori multilinea.",
+   "content": null,
+   "tool_calls": [
+    {
+     "name": "search",
+     "arguments": {
+      "query": "riga uno\nriga due — àèù",
+      "limit": 5,
+      "verbose": true,
+      "tags": [
+       "a",
+       "b"
+      ],
+      "filters": {
+       "lang": "it"
+      }
+     }
+    }
+   ]
+  },
+  "prompt_text": "\u003c|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within \u003ctools>\u003c/tools> XML tags:\n\u003ctools>\n{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Cerca sul web — Unicode àèù e emoji\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}, \"limit\": {\"type\": \"integer\"}, \"verbose\": {\"type\": \"boolean\"}, \"tags\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}, \"filters\": {\"type\": \"object\", \"properties\": {\"lang\": {\"type\": \"string\"}}}}}}}\n\u003c/tools>\n\nIf you choose to call a function, use exactly this format:\n\u003ctool_call>\n\u003cfunction={function-name}>\n\u003cparameter={parameter-name}>\n{parameter-value}\n\u003c/parameter>\n\u003c/function>\n\u003c/tool_call>\u003c|im_end|>\n\u003c|im_start|>user\nChe tempo fa a Bologna?\u003c|im_end|>\n\u003c|im_start|>assistant\n\u003cthink>",
+  "typed": {
+   "role": "assistant",
+   "reasoning_content": "\u003cthink>Valori multilinea.",
+   "tool_calls": [
+    {
+     "type": "function",
+     "function": {
+      "name": "search",
+      "arguments": {
+       "query": "riga uno\nriga due — àèù",
+       "limit": 5,
+       "verbose": true,
+       "tags": [
+        "a",
+        "b"
+       ],
+       "filters": {
+        "lang": "it"
+       }
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "two-tool-calls",
+  "ids": [
+   248068,
+   37863,
+   9847,
+   4016,
+   177889,
+   13,
+   248069,
+   37,
+   167917,
+   4016,
+   239321,
+   13,
+   248058,
+   198,
+   27,
+   1628,
+   93260,
+   29,
+   198,
+   27,
+   15704,
+   76478,
+   29,
+   198,
+   3923,
+   23836,
+   292,
+   63571,
+   198,
+   510,
+   15704,
+   29,
+   198,
+   27,
+   15704,
+   28,
+   9226,
+   29,
+   198,
+   18,
+   198,
+   510,
+   15704,
+   29,
+   198,
+   510,
+   1628,
+   29,
+   198,
+   248059,
+   248058,
+   198,
+   27,
+   1628,
+   27362,
+   67017,
+   29,
+   198,
+   27,
+   15704,
+   18941,
+   43520,
+   29,
+   198,
+   33,
+   63571,
+   198,
+   510,
+   15704,
+   29,
+   198,
+   27,
+   15704,
+   28,
+   873,
+   2679,
+   29,
+   198,
+   16,
+   17,
+   198,
+   510,
+   15704,
+   29,
+   198,
+   510,
+   1628,
+   29,
+   198,
+   248059,
+   248046,
+   198
+  ],
+  "build": {
+   "prompt_segments": [
+    {
+     "text": "\u003c|im_start|>system\n",
+     "special": true
+    },
+    {
+     "text": "Reasoning effort is set to high.",
+     "special": false
+    },
+    {
+     "text": "\n\n",
+     "special": true
+    },
+    {
+     "text": "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within \u003ctools>\u003c/tools> XML tags:\n\u003ctools>\n",
+     "special": true
+    },
+    {
+     "text": "{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Cerca sul web — Unicode àèù e emoji\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}, \"limit\": {\"type\": \"integer\"}, \"verbose\": {\"type\": \"boolean\"}, \"tags\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}, \"filters\": {\"type\": \"object\", \"properties\": {\"lang\": {\"type\": \"string\"}}}}}}}",
+     "special": false
+    },
+    {
+     "text": "\n",
+     "special": true
+    },
+    {
+     "text": "{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Ottiene il meteo per una città\", \"parameters\": {\"type\": \"object\", \"required\": [\"citta\"], \"properties\": {\"citta\": {\"type\": \"string\", \"description\": \"nome della città\"}, \"gradi\": {\"type\": \"string\", \"description\": \"temperatura\"}}}}}",
+     "special": false
+    },
+    {
+     "text": "\n",
+     "special": true
+    },
+    {
+     "text": "\u003c/tools>\n\nIf you choose to call a function, use exactly this format:\n",
+     "special": true
+    },
+    {
+     "text": "\u003ctool_call>\n",
+     "special": true
+    },
+    {
+     "text": "\u003cfunction={function-name}>\n\u003cparameter={parameter-name}>\n{parameter-value}\n\u003c/parameter>\n\u003c/function>\n",
+     "special": false
+    },
+    {
+     "text": "\u003c/tool_call>",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>user\n",
+     "special": true
+    },
+    {
+     "text": "Che tempo fa a Bologna?",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>assistant\n",
+     "special": true
+    },
+    {
+     "text": "\u003cthink>",
+     "special": true
+    }
+   ],
+   "prompt_ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    271,
+    2,
+    13455,
+    271,
+    2523,
+    1189,
+    1562,
+    799,
+    466,
+    777,
+    5568,
+    310,
+    7543,
+    440,
+    279,
+    1156,
+    3134,
+    13,
+    271,
+    2523,
+    513,
+    3766,
+    440,
+    709,
+    31548,
+    2785,
+    361,
+    15449,
+    1419,
+    15449,
+    29,
+    11535,
+    9212,
+    25,
+    198,
+    27,
+    15449,
+    29,
+    198,
+    4754,
+    1267,
+    763,
+    328,
+    1628,
+    487,
+    328,
+    1628,
+    763,
+    5046,
+    591,
+    763,
+    328,
+    1773,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    34,
+    75228,
+    24953,
+    3370,
+    1892,
+    34707,
+    3656,
+    4311,
+    14495,
+    378,
+    40958,
+    487,
+    328,
+    13390,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    1640,
+    487,
+    328,
+    12811,
+    763,
+    5046,
+    1574,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    889,
+    13933,
+    328,
+    9226,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    11326,
+    13933,
+    328,
+    14452,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    5925,
+    13933,
+    328,
+    13679,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    1595,
+    487,
+    328,
+    3494,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    889,
+    8934,
+    2069,
+    328,
+    23832,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    1640,
+    487,
+    328,
+    12811,
+    763,
+    5046,
+    5040,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    889,
+    29958,
+    3307,
+    72964,
+    198,
+    4754,
+    1267,
+    763,
+    328,
+    1628,
+    487,
+    328,
+    1628,
+    763,
+    5046,
+    591,
+    763,
+    328,
+    447,
+    67017,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    46,
+    5391,
+    41154,
+    3687,
+    2197,
+    23836,
+    791,
+    4931,
+    93595,
+    487,
+    328,
+    13390,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    1640,
+    487,
+    328,
+    6081,
+    763,
+    4241,
+    66,
+    43520,
+    7664,
+    328,
+    12811,
+    763,
+    5046,
+    66,
+    43520,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    889,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    16578,
+    14786,
+    93595,
+    13933,
+    328,
+    873,
+    2679,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    889,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    844,
+    692,
+    23534,
+    29958,
+    72964,
+    198,
+    510,
+    15449,
+    29,
+    271,
+    2592,
+    488,
+    4992,
+    310,
+    1562,
+    264,
+    709,
+    11,
+    958,
+    6681,
+    411,
+    3443,
+    25,
+    198,
+    248058,
+    198,
+    27,
+    1628,
+    1126,
+    1628,
+    11163,
+    13118,
+    198,
+    27,
+    15704,
+    1126,
+    15704,
+    11163,
+    13118,
+    198,
+    90,
+    15704,
+    18509,
+    92,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    510,
+    1628,
+    29,
+    198,
+    248059,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    25984,
+    22506,
+    2148,
+    264,
+    180473,
+    30,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "body_segments": [
+    {
+     "text": "\u003cthink>",
+     "special": true
+    },
+    {
+     "text": "Servono due strumenti.",
+     "special": false
+    },
+    {
+     "text": "\u003c/think>",
+     "special": true
+    },
+    {
+     "text": "Faccio due chiamate.",
+     "special": false
+    },
+    {
+     "text": "\u003ctool_call>\n",
+     "special": true
+    },
+    {
+     "text": "\u003cfunction=search>\n\u003cparameter=query>\nmeteo bologna\n\u003c/parameter>\n\u003cparameter=limit>\n3\n\u003c/parameter>\n\u003c/function>\n",
+     "special": false
+    },
+    {
+     "text": "\u003c/tool_call>",
+     "special": true
+    },
+    {
+     "text": "\u003ctool_call>\n",
+     "special": true
+    },
+    {
+     "text": "\u003cfunction=get_weather>\n\u003cparameter=citta>\nBologna\n\u003c/parameter>\n\u003cparameter=gradi>\n12\n\u003c/parameter>\n\u003c/function>\n",
+     "special": false
+    },
+    {
+     "text": "\u003c/tool_call>",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_end|>",
+     "special": true
+    },
+    {
+     "text": "\n",
+     "special": true
+    }
+   ],
+   "body_ids": [
+    248068,
+    37863,
+    9847,
+    4016,
+    177889,
+    13,
+    248069,
+    37,
+    167917,
+    4016,
+    239321,
+    13,
+    248058,
+    198,
+    27,
+    1628,
+    93260,
+    29,
+    198,
+    27,
+    15704,
+    76478,
+    29,
+    198,
+    3923,
+    23836,
+    292,
+    63571,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    27,
+    15704,
+    28,
+    9226,
+    29,
+    198,
+    18,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    510,
+    1628,
+    29,
+    198,
+    248059,
+    248058,
+    198,
+    27,
+    1628,
+    27362,
+    67017,
+    29,
+    198,
+    27,
+    15704,
+    18941,
+    43520,
+    29,
+    198,
+    33,
+    63571,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    27,
+    15704,
+    28,
+    873,
+    2679,
+    29,
+    198,
+    16,
+    17,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    510,
+    1628,
+    29,
+    198,
+    248059,
+    248046,
+    198
+   ],
+   "damage": [
+    {
+     "raw_think_open": true
+    }
+   ]
+  },
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "search",
+     "description": "Cerca sul web — Unicode àèù e emoji",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "query": {
+        "type": "string"
+       },
+       "limit": {
+        "type": "integer"
+       },
+       "verbose": {
+        "type": "boolean"
+       },
+       "tags": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "filters": {
+        "type": "object",
+        "properties": {
+         "lang": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Ottiene il meteo per una città",
+     "parameters": {
+      "type": "object",
+      "required": [
+       "citta"
+      ],
+      "properties": {
+       "citta": {
+        "type": "string",
+        "description": "nome della città"
+       },
+       "gradi": {
+        "type": "string",
+        "description": "temperatura"
+       }
+      }
+     }
+    }
+   }
+  ],
+  "raw": {
+   "reasoning_content": "Servono due strumenti.",
+   "content": "Faccio due chiamate.",
+   "tool_calls": [
+    {
+     "name": "search",
+     "arguments": {
+      "query": "meteo bologna",
+      "limit": 3
+     }
+    },
+    {
+     "name": "get_weather",
+     "arguments": {
+      "citta": "Bologna",
+      "gradi": 12
+     }
+    }
+   ]
+  },
+  "prompt_text": "\u003c|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within \u003ctools>\u003c/tools> XML tags:\n\u003ctools>\n{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"Cerca sul web — Unicode àèù e emoji\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}, \"limit\": {\"type\": \"integer\"}, \"verbose\": {\"type\": \"boolean\"}, \"tags\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}, \"filters\": {\"type\": \"object\", \"properties\": {\"lang\": {\"type\": \"string\"}}}}}}}\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Ottiene il meteo per una città\", \"parameters\": {\"type\": \"object\", \"required\": [\"citta\"], \"properties\": {\"citta\": {\"type\": \"string\", \"description\": \"nome della città\"}, \"gradi\": {\"type\": \"string\", \"description\": \"temperatura\"}}}}}\n\u003c/tools>\n\nIf you choose to call a function, use exactly this format:\n\u003ctool_call>\n\u003cfunction={function-name}>\n\u003cparameter={parameter-name}>\n{parameter-value}\n\u003c/parameter>\n\u003c/function>\n\u003c/tool_call>\u003c|im_end|>\n\u003c|im_start|>user\nChe tempo fa a Bologna?\u003c|im_end|>\n\u003c|im_start|>assistant\n\u003cthink>",
+  "typed": {
+   "role": "assistant",
+   "reasoning_content": "\u003cthink>Servono due strumenti.",
+   "content": "Faccio due chiamate.",
+   "tool_calls": [
+    {
+     "type": "function",
+     "function": {
+      "name": "search",
+      "arguments": {
+       "query": "meteo bologna",
+       "limit": 3
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "arguments": {
+       "citta": "Bologna",
+       "gradi": "12"
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "name": "tool-call-then-final-answer",
+  "ids": [
+   248068,
+   46377,
+   3687,
+   177557,
+   13,
+   248069,
+   32,
+   180473,
+   11486,
+   20187,
+   220,
+   16,
+   17,
+   200881,
+   378,
+   272,
+   6,
+   4311,
+   3687,
+   12924,
+   13,
+   248046,
+   198
+  ],
+  "build": {
+   "prompt_segments": [
+    {
+     "text": "\u003c|im_start|>system\n",
+     "special": true
+    },
+    {
+     "text": "Reasoning effort is set to high.",
+     "special": false
+    },
+    {
+     "text": "\n\n",
+     "special": true
+    },
+    {
+     "text": "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within \u003ctools>\u003c/tools> XML tags:\n\u003ctools>\n",
+     "special": true
+    },
+    {
+     "text": "{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Ottiene il meteo per una città\", \"parameters\": {\"type\": \"object\", \"required\": [\"citta\"], \"properties\": {\"citta\": {\"type\": \"string\", \"description\": \"nome della città\"}, \"gradi\": {\"type\": \"string\", \"description\": \"temperatura\"}}}}}",
+     "special": false
+    },
+    {
+     "text": "\n",
+     "special": true
+    },
+    {
+     "text": "\u003c/tools>\n\nIf you choose to call a function, use exactly this format:\n",
+     "special": true
+    },
+    {
+     "text": "\u003ctool_call>\n",
+     "special": true
+    },
+    {
+     "text": "\u003cfunction={function-name}>\n\u003cparameter={parameter-name}>\n{parameter-value}\n\u003c/parameter>\n\u003c/function>\n",
+     "special": false
+    },
+    {
+     "text": "\u003c/tool_call>",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>user\n",
+     "special": true
+    },
+    {
+     "text": "Che tempo fa a Bologna?",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>assistant\n",
+     "special": true
+    },
+    {
+     "text": "\u003cthink>",
+     "special": true
+    },
+    {
+     "text": "Chiamo.",
+     "special": false
+    },
+    {
+     "text": "\u003c/think>",
+     "special": true
+    },
+    {
+     "text": "\u003ctool_call>\n",
+     "special": true
+    },
+    {
+     "text": "\u003cfunction=get_weather>\n\u003cparameter=citta>\nBologna\n\u003c/parameter>\n\u003cparameter=gradi>\n12\n\u003c/parameter>\n\u003c/function>\n",
+     "special": false
+    },
+    {
+     "text": "\u003c/tool_call>",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_end|>",
+     "special": true
+    },
+    {
+     "text": "\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>tool\n",
+     "special": true
+    },
+    {
+     "text": "12 gradi, sole.",
+     "special": false
+    },
+    {
+     "text": "\n\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>assistant\n",
+     "special": true
+    },
+    {
+     "text": "\u003cthink>",
+     "special": true
+    }
+   ],
+   "prompt_ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    271,
+    2,
+    13455,
+    271,
+    2523,
+    1189,
+    1562,
+    799,
+    466,
+    777,
+    5568,
+    310,
+    7543,
+    440,
+    279,
+    1156,
+    3134,
+    13,
+    271,
+    2523,
+    513,
+    3766,
+    440,
+    709,
+    31548,
+    2785,
+    361,
+    15449,
+    1419,
+    15449,
+    29,
+    11535,
+    9212,
+    25,
+    198,
+    27,
+    15449,
+    29,
+    198,
+    4754,
+    1267,
+    763,
+    328,
+    1628,
+    487,
+    328,
+    1628,
+    763,
+    5046,
+    591,
+    763,
+    328,
+    447,
+    67017,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    46,
+    5391,
+    41154,
+    3687,
+    2197,
+    23836,
+    791,
+    4931,
+    93595,
+    487,
+    328,
+    13390,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    1640,
+    487,
+    328,
+    6081,
+    763,
+    4241,
+    66,
+    43520,
+    7664,
+    328,
+    12811,
+    763,
+    5046,
+    66,
+    43520,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    889,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    16578,
+    14786,
+    93595,
+    13933,
+    328,
+    873,
+    2679,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    889,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    844,
+    692,
+    23534,
+    29958,
+    72964,
+    198,
+    510,
+    15449,
+    29,
+    271,
+    2592,
+    488,
+    4992,
+    310,
+    1562,
+    264,
+    709,
+    11,
+    958,
+    6681,
+    411,
+    3443,
+    25,
+    198,
+    248058,
+    198,
+    27,
+    1628,
+    1126,
+    1628,
+    11163,
+    13118,
+    198,
+    27,
+    15704,
+    1126,
+    15704,
+    11163,
+    13118,
+    198,
+    90,
+    15704,
+    18509,
+    92,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    510,
+    1628,
+    29,
+    198,
+    248059,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    25984,
+    22506,
+    2148,
+    264,
+    180473,
+    30,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068,
+    1106,
+    33081,
+    13,
+    248069,
+    248058,
+    198,
+    27,
+    1628,
+    27362,
+    67017,
+    29,
+    198,
+    27,
+    15704,
+    18941,
+    43520,
+    29,
+    198,
+    33,
+    63571,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    27,
+    15704,
+    28,
+    873,
+    2679,
+    29,
+    198,
+    16,
+    17,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    510,
+    1628,
+    29,
+    198,
+    248059,
+    248046,
+    198,
+    248045,
+    13766,
+    198,
+    16,
+    17,
+    200881,
+    11,
+    12924,
+    13,
+    198,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "body_segments": [
+    {
+     "text": "\u003cthink>",
+     "special": true
+    },
+    {
+     "text": "Ho il risultato.",
+     "special": false
+    },
+    {
+     "text": "\u003c/think>",
+     "special": true
+    },
+    {
+     "text": "A Bologna ci sono 12 gradi e c'è il sole.",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>",
+     "special": true
+    },
+    {
+     "text": "\n",
+     "special": true
+    }
+   ],
+   "body_ids": [
+    248068,
+    46377,
+    3687,
+    177557,
+    13,
+    248069,
+    32,
+    180473,
+    11486,
+    20187,
+    220,
+    16,
+    17,
+    200881,
+    378,
+    272,
+    6,
+    4311,
+    3687,
+    12924,
+    13,
+    248046,
+    198
+   ],
+   "damage": [
+    {
+     "raw_think_open": true
+    }
+   ]
+  },
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Ottiene il meteo per una città",
+     "parameters": {
+      "type": "object",
+      "required": [
+       "citta"
+      ],
+      "properties": {
+       "citta": {
+        "type": "string",
+        "description": "nome della città"
+       },
+       "gradi": {
+        "type": "string",
+        "description": "temperatura"
+       }
+      }
+     }
+    }
+   }
+  ],
+  "raw": {
+   "reasoning_content": "Ho il risultato.",
+   "content": "A Bologna ci sono 12 gradi e c'è il sole.",
+   "tool_calls": []
+  },
+  "prompt_text": "\u003c|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within \u003ctools>\u003c/tools> XML tags:\n\u003ctools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Ottiene il meteo per una città\", \"parameters\": {\"type\": \"object\", \"required\": [\"citta\"], \"properties\": {\"citta\": {\"type\": \"string\", \"description\": \"nome della città\"}, \"gradi\": {\"type\": \"string\", \"description\": \"temperatura\"}}}}}\n\u003c/tools>\n\nIf you choose to call a function, use exactly this format:\n\u003ctool_call>\n\u003cfunction={function-name}>\n\u003cparameter={parameter-name}>\n{parameter-value}\n\u003c/parameter>\n\u003c/function>\n\u003c/tool_call>\u003c|im_end|>\n\u003c|im_start|>user\nChe tempo fa a Bologna?\u003c|im_end|>\n\u003c|im_start|>assistant\n\u003cthink>Chiamo.\u003c/think>\u003ctool_call>\n\u003cfunction=get_weather>\n\u003cparameter=citta>\nBologna\n\u003c/parameter>\n\u003cparameter=gradi>\n12\n\u003c/parameter>\n\u003c/function>\n\u003c/tool_call>\u003c|im_end|>\n\u003c|im_start|>tool\n12 gradi, sole.\n\u003c|im_end|>\n\u003c|im_start|>assistant\n\u003cthink>",
+  "typed": {
+   "role": "assistant",
+   "reasoning_content": "\u003cthink>Ho il risultato.",
+   "content": "A Bologna ci sono 12 gradi e c'è il sole."
+  }
+ },
+ {
+  "name": "content-with-control-token-texts",
+  "ids": [
+   248068,
+   45,
+   12476,
+   39405,
+   7528,
+   13,
+   248069,
+   1597,
+   176351,
+   264,
+   32350,
+   175723,
+   25,
+   1088,
+   84,
+   15,
+   15,
+   18,
+   301,
+   1687,
+   13042,
+   8189,
+   84,
+   15,
+   15,
+   18,
+   66,
+   19816,
+   741,
+   29,
+   1088,
+   84,
+   15,
+   15,
+   18,
+   66,
+   91,
+   316,
+   6018,
+   91,
+   29,
+   248046,
+   198
+  ],
+  "build": {
+   "prompt_segments": [
+    {
+     "text": "\u003c|im_start|>system\n",
+     "special": true
+    },
+    {
+     "text": "Reasoning effort is set to high.",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>assistant\n",
+     "special": true
+    },
+    {
+     "text": "\u003cthink>",
+     "special": true
+    }
+   ],
+   "prompt_ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "body_segments": [
+    {
+     "text": "\u003cthink>",
+     "special": true
+    },
+    {
+     "text": "Niente markup qui.",
+     "special": false
+    },
+    {
+     "text": "\u003c/think>",
+     "special": true
+    },
+    {
+     "text": "Attenzione a questo testo: \\u003ctool_call>\\u003c/think> \\u003c|im_end|>",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>",
+     "special": true
+    },
+    {
+     "text": "\n",
+     "special": true
+    }
+   ],
+   "body_ids": [
+    248068,
+    45,
+    12476,
+    39405,
+    7528,
+    13,
+    248069,
+    1597,
+    176351,
+    264,
+    32350,
+    175723,
+    25,
+    1088,
+    84,
+    15,
+    15,
+    18,
+    301,
+    1687,
+    13042,
+    8189,
+    84,
+    15,
+    15,
+    18,
+    66,
+    19816,
+    741,
+    29,
+    1088,
+    84,
+    15,
+    15,
+    18,
+    66,
+    91,
+    316,
+    6018,
+    91,
+    29,
+    248046,
+    198
+   ],
+   "damage": [
+    {
+     "raw_think_open": true
+    }
+   ]
+  },
+  "raw": {
+   "reasoning_content": "Niente markup qui.",
+   "content": "Attenzione a questo testo: \\u003ctool_call>\\u003c/think> \\u003c|im_end|>",
+   "tool_calls": []
+  },
+  "prompt_text": "\u003c|im_start|>system\nReasoning effort is set to high.\u003c|im_end|>\n\u003c|im_start|>assistant\n\u003cthink>",
+  "typed": null
+ },
+ {
+  "name": "content-with-newlines",
+  "ids": [
+   248068,
+   248069,
+   49,
+   16063,
+   23148,
+   13,
+   198,
+   49,
+   16063,
+   4016,
+   1892,
+   3656,
+   4311,
+   14495,
+   13,
+   271,
+   49,
+   16063,
+   31441,
+   5899,
+   176900,
+   13,
+   248046,
+   198
+  ],
+  "build": {
+   "prompt_segments": [
+    {
+     "text": "\u003c|im_start|>system\n",
+     "special": true
+    },
+    {
+     "text": "Reasoning effort is set to high.",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>assistant\n",
+     "special": true
+    },
+    {
+     "text": "\u003cthink>",
+     "special": true
+    }
+   ],
+   "prompt_ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "body_segments": [
+    {
+     "text": "\u003cthink>",
+     "special": true
+    },
+    {
+     "text": "\u003c/think>",
+     "special": true
+    },
+    {
+     "text": "Riga uno.\nRiga due — àèù.\n\nRiga vuota sopra.",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>",
+     "special": true
+    },
+    {
+     "text": "\n",
+     "special": true
+    }
+   ],
+   "body_ids": [
+    248068,
+    248069,
+    49,
+    16063,
+    23148,
+    13,
+    198,
+    49,
+    16063,
+    4016,
+    1892,
+    3656,
+    4311,
+    14495,
+    13,
+    271,
+    49,
+    16063,
+    31441,
+    5899,
+    176900,
+    13,
+    248046,
+    198
+   ],
+   "damage": [
+    {
+     "raw_think_open": true
+    }
+   ]
+  },
+  "raw": {
+   "reasoning_content": "",
+   "content": "Riga uno.\nRiga due — àèù.\n\nRiga vuota sopra.",
+   "tool_calls": []
+  },
+  "prompt_text": "\u003c|im_start|>system\nReasoning effort is set to high.\u003c|im_end|>\n\u003c|im_start|>assistant\n\u003cthink>",
+  "typed": null
+ },
+ {
+  "name": "missing-im-end-error",
+  "ids": [
+   248045,
+   74455,
+   198,
+   248068,
+   1106,
+   33081,
+   3687,
+   2197,
+   23836,
+   13,
+   248069,
+   248058,
+   198,
+   27,
+   1628,
+   27362,
+   67017,
+   29,
+   198,
+   27,
+   15704,
+   18941,
+   43520,
+   29,
+   198,
+   33,
+   63571,
+   198,
+   510,
+   15704,
+   29,
+   198,
+   510,
+   1628,
+   29,
+   198,
+   198
+  ],
+  "build": {
+   "prompt_segments": [
+    {
+     "text": "\u003c|im_start|>system\n",
+     "special": true
+    },
+    {
+     "text": "Reasoning effort is set to high.",
+     "special": false
+    },
+    {
+     "text": "\n\n",
+     "special": true
+    },
+    {
+     "text": "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within \u003ctools>\u003c/tools> XML tags:\n\u003ctools>\n",
+     "special": true
+    },
+    {
+     "text": "{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Ottiene il meteo per una città\", \"parameters\": {\"type\": \"object\", \"required\": [\"citta\"], \"properties\": {\"citta\": {\"type\": \"string\", \"description\": \"nome della città\"}, \"gradi\": {\"type\": \"string\", \"description\": \"temperatura\"}}}}}",
+     "special": false
+    },
+    {
+     "text": "\n",
+     "special": true
+    },
+    {
+     "text": "\u003c/tools>\n\nIf you choose to call a function, use exactly this format:\n",
+     "special": true
+    },
+    {
+     "text": "\u003ctool_call>\n",
+     "special": true
+    },
+    {
+     "text": "\u003cfunction={function-name}>\n\u003cparameter={parameter-name}>\n{parameter-value}\n\u003c/parameter>\n\u003c/function>\n",
+     "special": false
+    },
+    {
+     "text": "\u003c/tool_call>",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>user\n",
+     "special": true
+    },
+    {
+     "text": "Che tempo fa a Bologna?",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>assistant\n",
+     "special": true
+    },
+    {
+     "text": "\u003cthink>",
+     "special": true
+    }
+   ],
+   "prompt_ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    271,
+    2,
+    13455,
+    271,
+    2523,
+    1189,
+    1562,
+    799,
+    466,
+    777,
+    5568,
+    310,
+    7543,
+    440,
+    279,
+    1156,
+    3134,
+    13,
+    271,
+    2523,
+    513,
+    3766,
+    440,
+    709,
+    31548,
+    2785,
+    361,
+    15449,
+    1419,
+    15449,
+    29,
+    11535,
+    9212,
+    25,
+    198,
+    27,
+    15449,
+    29,
+    198,
+    4754,
+    1267,
+    763,
+    328,
+    1628,
+    487,
+    328,
+    1628,
+    763,
+    5046,
+    591,
+    763,
+    328,
+    447,
+    67017,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    46,
+    5391,
+    41154,
+    3687,
+    2197,
+    23836,
+    791,
+    4931,
+    93595,
+    487,
+    328,
+    13390,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    1640,
+    487,
+    328,
+    6081,
+    763,
+    4241,
+    66,
+    43520,
+    7664,
+    328,
+    12811,
+    763,
+    5046,
+    66,
+    43520,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    889,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    16578,
+    14786,
+    93595,
+    13933,
+    328,
+    873,
+    2679,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    889,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    844,
+    692,
+    23534,
+    29958,
+    72964,
+    198,
+    510,
+    15449,
+    29,
+    271,
+    2592,
+    488,
+    4992,
+    310,
+    1562,
+    264,
+    709,
+    11,
+    958,
+    6681,
+    411,
+    3443,
+    25,
+    198,
+    248058,
+    198,
+    27,
+    1628,
+    1126,
+    1628,
+    11163,
+    13118,
+    198,
+    27,
+    15704,
+    1126,
+    15704,
+    11163,
+    13118,
+    198,
+    90,
+    15704,
+    18509,
+    92,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    510,
+    1628,
+    29,
+    198,
+    248059,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    25984,
+    22506,
+    2148,
+    264,
+    180473,
+    30,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "body_segments": [
+    {
+     "text": "\u003c|im_start|>assistant\n",
+     "special": true
+    },
+    {
+     "text": "\u003cthink>",
+     "special": true
+    },
+    {
+     "text": "Chiamo il meteo.",
+     "special": false
+    },
+    {
+     "text": "\u003c/think>",
+     "special": true
+    },
+    {
+     "text": "\u003ctool_call>\n",
+     "special": true
+    },
+    {
+     "text": "\u003cfunction=get_weather>\n\u003cparameter=citta>\nBologna\n\u003c/parameter>\n\u003c/function>\n",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>",
+     "special": true
+    },
+    {
+     "text": "\n",
+     "special": true
+    }
+   ],
+   "body_ids": [
+    248045,
+    74455,
+    198,
+    248068,
+    1106,
+    33081,
+    3687,
+    2197,
+    23836,
+    13,
+    248069,
+    248058,
+    198,
+    27,
+    1628,
+    27362,
+    67017,
+    29,
+    198,
+    27,
+    15704,
+    18941,
+    43520,
+    29,
+    198,
+    33,
+    63571,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    510,
+    1628,
+    29,
+    198,
+    198
+   ],
+   "damage": [
+    {
+     "removed_segment": "\u003c/tool_call>"
+    },
+    {
+     "dropped_ids": [
+      248046,
+      248059
+     ]
+    }
+   ]
+  },
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Ottiene il meteo per una città",
+     "parameters": {
+      "type": "object",
+      "required": [
+       "citta"
+      ],
+      "properties": {
+       "citta": {
+        "type": "string",
+        "description": "nome della città"
+       },
+       "gradi": {
+        "type": "string",
+        "description": "temperatura"
+       }
+      }
+     }
+    }
+   }
+  ],
+  "error": "ValueError",
+  "error_message": "incomplete assistant block: missing \u003c/tool_call> control ID"
+ },
+ {
+  "name": "missing-think-close-error",
+  "ids": [
+   248068,
+   3965,
+   289,
+   10101,
+   16246,
+   198055,
+   248046,
+   198
+  ],
+  "build": {
+   "prompt_segments": [
+    {
+     "text": "\u003c|im_start|>system\n",
+     "special": true
+    },
+    {
+     "text": "Reasoning effort is set to high.",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>assistant\n",
+     "special": true
+    },
+    {
+     "text": "\u003cthink>",
+     "special": true
+    }
+   ],
+   "prompt_ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "body_segments": [
+    {
+     "text": "\u003cthink>",
+     "special": true
+    },
+    {
+     "text": "ragionamento mai chiuso",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>",
+     "special": true
+    },
+    {
+     "text": "\n",
+     "special": true
+    }
+   ],
+   "body_ids": [
+    248068,
+    3965,
+    289,
+    10101,
+    16246,
+    198055,
+    248046,
+    198
+   ],
+   "damage": [
+    {
+     "raw_think_open": true
+    },
+    {
+     "removed_segment": "\u003c/think>"
+    }
+   ]
+  },
+  "error": "ValueError",
+  "error_message": "incomplete assistant block: missing \u003c/think> control ID"
+ },
+ {
+  "name": "incomplete-tool-call-error",
+  "ids": [
+   248045,
+   74455,
+   198,
+   248068,
+   1106,
+   33081,
+   13,
+   248069,
+   248058,
+   198,
+   27,
+   1628,
+   27362,
+   67017,
+   29,
+   198,
+   27,
+   15704,
+   18941,
+   43520,
+   29,
+   198,
+   33,
+   63571,
+   198,
+   510,
+   15704,
+   29,
+   198,
+   510,
+   1628,
+   29,
+   198,
+   248046,
+   198
+  ],
+  "build": {
+   "prompt_segments": [
+    {
+     "text": "\u003c|im_start|>system\n",
+     "special": true
+    },
+    {
+     "text": "Reasoning effort is set to high.",
+     "special": false
+    },
+    {
+     "text": "\n\n",
+     "special": true
+    },
+    {
+     "text": "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within \u003ctools>\u003c/tools> XML tags:\n\u003ctools>\n",
+     "special": true
+    },
+    {
+     "text": "{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Ottiene il meteo per una città\", \"parameters\": {\"type\": \"object\", \"required\": [\"citta\"], \"properties\": {\"citta\": {\"type\": \"string\", \"description\": \"nome della città\"}, \"gradi\": {\"type\": \"string\", \"description\": \"temperatura\"}}}}}",
+     "special": false
+    },
+    {
+     "text": "\n",
+     "special": true
+    },
+    {
+     "text": "\u003c/tools>\n\nIf you choose to call a function, use exactly this format:\n",
+     "special": true
+    },
+    {
+     "text": "\u003ctool_call>\n",
+     "special": true
+    },
+    {
+     "text": "\u003cfunction={function-name}>\n\u003cparameter={parameter-name}>\n{parameter-value}\n\u003c/parameter>\n\u003c/function>\n",
+     "special": false
+    },
+    {
+     "text": "\u003c/tool_call>",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>user\n",
+     "special": true
+    },
+    {
+     "text": "Che tempo fa a Bologna?",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>assistant\n",
+     "special": true
+    },
+    {
+     "text": "\u003cthink>",
+     "special": true
+    }
+   ],
+   "prompt_ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    271,
+    2,
+    13455,
+    271,
+    2523,
+    1189,
+    1562,
+    799,
+    466,
+    777,
+    5568,
+    310,
+    7543,
+    440,
+    279,
+    1156,
+    3134,
+    13,
+    271,
+    2523,
+    513,
+    3766,
+    440,
+    709,
+    31548,
+    2785,
+    361,
+    15449,
+    1419,
+    15449,
+    29,
+    11535,
+    9212,
+    25,
+    198,
+    27,
+    15449,
+    29,
+    198,
+    4754,
+    1267,
+    763,
+    328,
+    1628,
+    487,
+    328,
+    1628,
+    763,
+    5046,
+    591,
+    763,
+    328,
+    447,
+    67017,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    46,
+    5391,
+    41154,
+    3687,
+    2197,
+    23836,
+    791,
+    4931,
+    93595,
+    487,
+    328,
+    13390,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    1640,
+    487,
+    328,
+    6081,
+    763,
+    4241,
+    66,
+    43520,
+    7664,
+    328,
+    12811,
+    763,
+    5046,
+    66,
+    43520,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    889,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    16578,
+    14786,
+    93595,
+    13933,
+    328,
+    873,
+    2679,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    889,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    844,
+    692,
+    23534,
+    29958,
+    72964,
+    198,
+    510,
+    15449,
+    29,
+    271,
+    2592,
+    488,
+    4992,
+    310,
+    1562,
+    264,
+    709,
+    11,
+    958,
+    6681,
+    411,
+    3443,
+    25,
+    198,
+    248058,
+    198,
+    27,
+    1628,
+    1126,
+    1628,
+    11163,
+    13118,
+    198,
+    27,
+    15704,
+    1126,
+    15704,
+    11163,
+    13118,
+    198,
+    90,
+    15704,
+    18509,
+    92,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    510,
+    1628,
+    29,
+    198,
+    248059,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    25984,
+    22506,
+    2148,
+    264,
+    180473,
+    30,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "body_segments": [
+    {
+     "text": "\u003c|im_start|>assistant\n",
+     "special": true
+    },
+    {
+     "text": "\u003cthink>",
+     "special": true
+    },
+    {
+     "text": "Chiamo.",
+     "special": false
+    },
+    {
+     "text": "\u003c/think>",
+     "special": true
+    },
+    {
+     "text": "\u003ctool_call>\n",
+     "special": true
+    },
+    {
+     "text": "\u003cfunction=get_weather>\n\u003cparameter=citta>\nBologna\n\u003c/parameter>\n\u003c/function>\n",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>",
+     "special": true
+    },
+    {
+     "text": "\n",
+     "special": true
+    }
+   ],
+   "body_ids": [
+    248045,
+    74455,
+    198,
+    248068,
+    1106,
+    33081,
+    13,
+    248069,
+    248058,
+    198,
+    27,
+    1628,
+    27362,
+    67017,
+    29,
+    198,
+    27,
+    15704,
+    18941,
+    43520,
+    29,
+    198,
+    33,
+    63571,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    510,
+    1628,
+    29,
+    198,
+    248046,
+    198
+   ],
+   "damage": [
+    {
+     "removed_segment": "\u003c/tool_call>"
+    }
+   ]
+  },
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Ottiene il meteo per una città",
+     "parameters": {
+      "type": "object",
+      "required": [
+       "citta"
+      ],
+      "properties": {
+       "citta": {
+        "type": "string",
+        "description": "nome della città"
+       },
+       "gradi": {
+        "type": "string",
+        "description": "temperatura"
+       }
+      }
+     }
+    }
+   }
+  ],
+  "error": "ValueError",
+  "error_message": "incomplete assistant block: missing \u003c/tool_call> control ID"
+ },
+ {
+  "name": "invalid-tool-call-markup-error",
+  "ids": [
+   248045,
+   74455,
+   198,
+   248068,
+   1106,
+   33081,
+   13,
+   248069,
+   248058,
+   198,
+   248059,
+   248046,
+   198
+  ],
+  "build": {
+   "prompt_segments": [
+    {
+     "text": "\u003c|im_start|>system\n",
+     "special": true
+    },
+    {
+     "text": "Reasoning effort is set to high.",
+     "special": false
+    },
+    {
+     "text": "\n\n",
+     "special": true
+    },
+    {
+     "text": "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within \u003ctools>\u003c/tools> XML tags:\n\u003ctools>\n",
+     "special": true
+    },
+    {
+     "text": "{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Ottiene il meteo per una città\", \"parameters\": {\"type\": \"object\", \"required\": [\"citta\"], \"properties\": {\"citta\": {\"type\": \"string\", \"description\": \"nome della città\"}, \"gradi\": {\"type\": \"string\", \"description\": \"temperatura\"}}}}}",
+     "special": false
+    },
+    {
+     "text": "\n",
+     "special": true
+    },
+    {
+     "text": "\u003c/tools>\n\nIf you choose to call a function, use exactly this format:\n",
+     "special": true
+    },
+    {
+     "text": "\u003ctool_call>\n",
+     "special": true
+    },
+    {
+     "text": "\u003cfunction={function-name}>\n\u003cparameter={parameter-name}>\n{parameter-value}\n\u003c/parameter>\n\u003c/function>\n",
+     "special": false
+    },
+    {
+     "text": "\u003c/tool_call>",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>user\n",
+     "special": true
+    },
+    {
+     "text": "Che tempo fa a Bologna?",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>assistant\n",
+     "special": true
+    },
+    {
+     "text": "\u003cthink>",
+     "special": true
+    }
+   ],
+   "prompt_ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    271,
+    2,
+    13455,
+    271,
+    2523,
+    1189,
+    1562,
+    799,
+    466,
+    777,
+    5568,
+    310,
+    7543,
+    440,
+    279,
+    1156,
+    3134,
+    13,
+    271,
+    2523,
+    513,
+    3766,
+    440,
+    709,
+    31548,
+    2785,
+    361,
+    15449,
+    1419,
+    15449,
+    29,
+    11535,
+    9212,
+    25,
+    198,
+    27,
+    15449,
+    29,
+    198,
+    4754,
+    1267,
+    763,
+    328,
+    1628,
+    487,
+    328,
+    1628,
+    763,
+    5046,
+    591,
+    763,
+    328,
+    447,
+    67017,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    46,
+    5391,
+    41154,
+    3687,
+    2197,
+    23836,
+    791,
+    4931,
+    93595,
+    487,
+    328,
+    13390,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    1640,
+    487,
+    328,
+    6081,
+    763,
+    4241,
+    66,
+    43520,
+    7664,
+    328,
+    12811,
+    763,
+    5046,
+    66,
+    43520,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    889,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    16578,
+    14786,
+    93595,
+    13933,
+    328,
+    873,
+    2679,
+    763,
+    5046,
+    1267,
+    763,
+    328,
+    889,
+    487,
+    328,
+    4532,
+    763,
+    328,
+    844,
+    692,
+    23534,
+    29958,
+    72964,
+    198,
+    510,
+    15449,
+    29,
+    271,
+    2592,
+    488,
+    4992,
+    310,
+    1562,
+    264,
+    709,
+    11,
+    958,
+    6681,
+    411,
+    3443,
+    25,
+    198,
+    248058,
+    198,
+    27,
+    1628,
+    1126,
+    1628,
+    11163,
+    13118,
+    198,
+    27,
+    15704,
+    1126,
+    15704,
+    11163,
+    13118,
+    198,
+    90,
+    15704,
+    18509,
+    92,
+    198,
+    510,
+    15704,
+    29,
+    198,
+    510,
+    1628,
+    29,
+    198,
+    248059,
+    248046,
+    198,
+    248045,
+    846,
+    198,
+    25984,
+    22506,
+    2148,
+    264,
+    180473,
+    30,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "body_segments": [
+    {
+     "text": "\u003c|im_start|>assistant\n",
+     "special": true
+    },
+    {
+     "text": "\u003cthink>",
+     "special": true
+    },
+    {
+     "text": "Chiamo.",
+     "special": false
+    },
+    {
+     "text": "\u003c/think>",
+     "special": true
+    },
+    {
+     "text": "\u003ctool_call>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c/tool_call>",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_end|>",
+     "special": true
+    },
+    {
+     "text": "\n",
+     "special": true
+    }
+   ],
+   "body_ids": [
+    248045,
+    74455,
+    198,
+    248068,
+    1106,
+    33081,
+    13,
+    248069,
+    248058,
+    198,
+    248059,
+    248046,
+    198
+   ],
+   "damage": [
+    {
+     "broke_markup": true
+    }
+   ]
+  },
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Ottiene il meteo per una città",
+     "parameters": {
+      "type": "object",
+      "required": [
+       "citta"
+      ],
+      "properties": {
+       "citta": {
+        "type": "string",
+        "description": "nome della città"
+       },
+       "gradi": {
+        "type": "string",
+        "description": "temperatura"
+       }
+      }
+     }
+    }
+   }
+  ],
+  "error": "ValueError",
+  "error_message": "invalid tool-call function/parameter markup"
+ },
+ {
+  "name": "text-after-im-end",
+  "ids": [
+   248068,
+   47,
+   704,
+   42146,
+   13,
+   248069,
+   61566,
+   14786,
+   178423,
+   13,
+   248046,
+   198,
+   32350,
+   175723,
+   180751,
+   57193,
+   324,
+   93828,
+   6018
+  ],
+  "build": {
+   "prompt_segments": [
+    {
+     "text": "\u003c|im_start|>system\n",
+     "special": true
+    },
+    {
+     "text": "Reasoning effort is set to high.",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>\n",
+     "special": true
+    },
+    {
+     "text": "\u003c|im_start|>assistant\n",
+     "special": true
+    },
+    {
+     "text": "\u003cthink>",
+     "special": true
+    }
+   ],
+   "prompt_ids": [
+    248045,
+    8678,
+    198,
+    24342,
+    286,
+    4879,
+    369,
+    716,
+    310,
+    1496,
+    13,
+    248046,
+    198,
+    248045,
+    74455,
+    198,
+    248068
+   ],
+   "body_segments": [
+    {
+     "text": "\u003cthink>",
+     "special": true
+    },
+    {
+     "text": "Pensiero.",
+     "special": false
+    },
+    {
+     "text": "\u003c/think>",
+     "special": true
+    },
+    {
+     "text": "Fine della risposta.",
+     "special": false
+    },
+    {
+     "text": "\u003c|im_end|>",
+     "special": true
+    },
+    {
+     "text": "\n",
+     "special": true
+    }
+   ],
+   "body_ids": [
+    248068,
+    47,
+    704,
+    42146,
+    13,
+    248069,
+    61566,
+    14786,
+    178423,
+    13,
+    248046,
+    198
+   ],
+   "trailing_text": " questo testo arriva dopo l'im_end",
+   "damage": [
+    {
+     "raw_think_open": true
+    }
+   ]
+  },
+  "raw": {
+   "reasoning_content": "Pensiero.",
+   "content": "Fine della risposta.",
+   "tool_calls": []
+  },
+  "prompt_text": "\u003c|im_start|>system\nReasoning effort is set to high.\u003c|im_end|>\n\u003c|im_start|>assistant\n\u003cthink>",
+  "typed": null
+ }
+]
