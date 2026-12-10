@@ -193,11 +193,15 @@ enum Qwen4RepackMap {
         var routedByLayerAndRole: [Int: [String: String]] = [:]
         var ngramTensors: [String: Int] = [:]   // name -> head
         for (name, _) in registry {
-            if name.hasSuffix(".scales") || name.hasSuffix(".biases") { continue }
+            // Every name is classified, so the n-gram validation sees the
+            // companions too; only base names feed the resident and expert
+            // bundles (companions resolve through the registry).
+            let isCompanion = name.hasSuffix(".scales") || name.hasSuffix(".biases")
             switch classify(name, numLayers: arch.numLayers) {
             case .resident:
-                lmResidentBases.append(name)
+                if !isCompanion { lmResidentBases.append(name) }
             case .routedExpert(let role, let layer):
+                if isCompanion { continue }
                 var byRole = routedByLayerAndRole[layer] ?? [:]
                 if byRole[role] != nil {
                     throw RepackError.configurationInvalid(detail:
