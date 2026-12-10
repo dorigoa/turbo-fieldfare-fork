@@ -1390,6 +1390,13 @@ public actor ServerModelSession: ServerInferenceBackend {
                     request.messages, enableThinking: request.enableThinking)
                 promptIDs = tokenizer.encode(rendered, addBOS: false)
             }
+        case .qwen4Moe:
+            // S3 fail-closed branch: the Qwen4 chat format arrives with
+            // S11 and S26; this build never renders a Qwen4 prompt.
+            throw ServerRequestError.invalid(
+                message: "Qwen4 support is not available in this build yet",
+                param: "model",
+                code: "model_not_supported")
         }
         guard promptIDs.count < maxContext else {
             throw ServerRequestError.invalid(

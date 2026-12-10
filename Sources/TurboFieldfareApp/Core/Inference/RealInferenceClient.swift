@@ -571,6 +571,10 @@ actor RealInferenceSession {
                     "the \(family.rawValue) loader returned \(type(of: loaded))")
             }
             return qwen
+        case .qwen4Moe:
+            // S3 fail-closed branch: the Qwen4 tokenizer arrives with S10.
+            throw AppInferenceError.tokenizerUnavailable(
+                "Qwen4 support is not available in this build yet")
         }
     }
 
@@ -612,6 +616,10 @@ actor RealInferenceSession {
             // assistant decoder's start state, so they cannot disagree.
             return QwenConversationPromptRenderer(tokenizer: qwen,
                                                   enableThinking: enableThinking)
+        case .qwen4Moe:
+            // S3 fail-closed branch: the Qwen4 chat format arrives with S11.
+            throw AppInferenceError.modelLoadFailed(
+                "Qwen4 support is not available in this build yet")
         }
     }
 

@@ -129,6 +129,13 @@ public enum ContextAdmission {
         switch family {
         case .gemma4: .gemma4_26B_A4B
         case .qwen35Moe: .qwen36_35B_A3B
+        case .qwen4Moe:
+            // S3: this function has no error channel and must not crash, so
+            // it answers the geometry question with the family's own pinned
+            // constants. It is not a load gate: `Model.load` refuses Qwen4
+            // (S3 fail-closed branch) and the measured Qwen4 footprint
+            // arrives with S23–S24.
+            .qwen4_35B_A3B
         }
     }
 

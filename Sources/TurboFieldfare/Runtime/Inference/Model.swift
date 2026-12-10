@@ -474,6 +474,12 @@ extension Model {
                                       layout: layout,
                                       manifest: manifest,
                                       config: resolvedConfig)
+        case .qwen4Moe:
+            // S3 fail-closed branch: the Qwen4 runtime schema and runner
+            // arrive with S20–S24. This build refuses the family instead of
+            // loading it as Gemma.
+            throw ModelError.indexCorrupt(
+                detail: "Qwen4 support is not available in this build yet")
         }
 
         // The resident index must account for the complete weights file.

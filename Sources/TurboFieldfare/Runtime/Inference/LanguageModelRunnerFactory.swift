@@ -35,6 +35,10 @@ public enum LanguageModelRunnerFactory {
         case .qwen35Moe:
             return try QwenHybridForwardRunner(model: model, context: context,
                                                maxContext: maxContext)
+        case .qwen4Moe:
+            // S3 fail-closed branch: the Qwen4 runner arrives with S21–S24.
+            throw ModelError.indexCorrupt(
+                detail: "Qwen4 support is not available in this build yet")
         }
     }
 
@@ -46,6 +50,10 @@ public enum LanguageModelRunnerFactory {
             return try await GFTokenizer.load(forModelDirectory: modelDirectory)
         case .qwen35Moe:
             return try await QwenTokenizer.load(forModelDirectory: modelDirectory)
+        case .qwen4Moe:
+            // S3 fail-closed branch: the Qwen4 tokenizer arrives with S10.
+            throw ModelError.indexCorrupt(
+                detail: "Qwen4 support is not available in this build yet")
         }
     }
 }

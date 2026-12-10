@@ -341,6 +341,10 @@ struct ServerPromptCache: Sendable {
         switch family {
         case .gemma4: closesToolTurn = entry.assistantTurn.rawStopReason == .toolCalls
         case .qwen35Moe: closesToolTurn = entry.assistantTurn.rawStopReason == .endOfTurn
+        case .qwen4Moe:
+            // S3 fail-closed branch: Qwen4 prompt reuse arrives with S26;
+            // until then a cached tool turn is never resumed.
+            return .miss(.unsupportedContinuation)
         }
         guard closesToolTurn,
               continuation.count == calls.count,
