@@ -147,6 +147,42 @@ public struct ArchConfig: Sendable, Equatable {
         for i in stride(from: 3, to: 40, by: 4) { mask[i] = 1 }
         return mask
     }
+
+    /// Pinned Qwen4 35B-A3B baseline (D1, D2), checked against the installed
+    /// model manifest. The geometry matches the Qwen 3.5-MoE baseline except
+    /// for the position ceiling: Qwen4 admits 1.048.576 positions.
+    public static let qwen4_35B_A3B = ArchConfig(
+        hiddenSize: 2048,
+        intermediateSize: 512,
+        moeIntermediateSize: 512,
+        numHeads: 16,
+        numKVHeads: 2,
+        numFullKVHeads: 2,
+        headDim: 256,
+        fullHeadDim: 256,
+        vocabSize: 248_320,
+        slidingWindow: 0,
+        finalLogitSoftcap: 0,
+        ropeTheta: 10_000_000,
+        fullRopeTheta: 10_000_000,
+        partialRotaryFactor: 0.25,
+        numLayers: 40,
+        numExperts: 256,
+        topKExperts: 8,
+        tieWordEmbeddings: false,
+        attentionKEqV: false,
+        fullAttentionLayerMask: Self.qwen4LayerMask(),
+        hiddenActivation: "silu",
+        maxPositionEmbeddings: 1_048_576
+    )
+
+    /// Full-attention layers sit at 3, 7, …, 39; every other layer is the
+    /// Gated DeltaNet linear block (D1), the same pattern as Qwen 3.5-MoE.
+    private static func qwen4LayerMask() -> [UInt8] {
+        var mask = [UInt8](repeating: 0, count: 40)
+        for i in stride(from: 3, to: 40, by: 4) { mask[i] = 1 }
+        return mask
+    }
 }
 
 /// Model family a checkpoint belongs to (C1). The wire carries the family as
@@ -155,6 +191,7 @@ public struct ArchConfig: Sendable, Equatable {
 public enum ModelFamily: String, Sendable, Equatable {
     case gemma4
     case qwen35Moe = "qwen3_5_moe"
+    case qwen4Moe = "qwen4_moe"
 }
 
 /// Failure modes for the validation gates in `Model.load`.
