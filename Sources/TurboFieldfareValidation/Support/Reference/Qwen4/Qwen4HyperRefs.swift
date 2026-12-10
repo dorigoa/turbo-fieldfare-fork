@@ -47,13 +47,16 @@ public enum Qwen4HyperRef {
         for t in 0..<tokens {
             for m in 0..<hcCount {
                 let base = (t * hcCount + m) * sliceDim
+                // The weight spans one token: index it within the slice,
+                // not with the token offset.
+                let wBase = m * sliceDim
                 var sumSq: Float = 0
                 h.withUnsafeBufferPointer { p in
                     vDSP_svesq(p.baseAddress! + base, 1, &sumSq, vDSP_Length(sliceDim))
                 }
                 let inv = 1.0 / (sumSq / Float(sliceDim) + eps).squareRoot()
                 for c in 0..<sliceDim {
-                    y[base + c] = h[base + c] * inv * weight[base + c]
+                    y[base + c] = h[base + c] * inv * weight[wBase + c]
                 }
             }
         }
