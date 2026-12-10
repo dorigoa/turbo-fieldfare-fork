@@ -161,6 +161,9 @@ public final class MetalContext: @unchecked Sendable {
         // After qwen4_norms: qwen4_rope defines the qwen4_rope_cossin helper
         // the future qwen4_indexer module (S17) calls.
         "qwen4_rope",
+        // S16: the PLE block kernels; self-contained `qwen4_ple_` helpers.
+        // S17 appends qwen4_indexer after this one.
+        "qwen4_ple",
     ]
 
     /// Bundle locations for runtime shader modules.
@@ -192,6 +195,7 @@ public final class MetalContext: @unchecked Sendable {
         "qwen4_hyper": "Metal/Qwen4",
         "qwen4_norms": "Metal/Qwen4",
         "qwen4_rope": "Metal/Qwen4",
+        "qwen4_ple": "Metal/Qwen4",
     ]
 
     private static func shaderURL(module: String) -> URL? {
