@@ -59,6 +59,31 @@ public struct ManifestQwen35: Decodable, Equatable, Sendable {
     public let sharedExpertGate: Bool
 }
 
+/// The optional `qwen4` manifest block (C4), as the runtime reads it.
+public struct ManifestQwen4: Decodable, Equatable, Sendable {
+    public let linearNumKeyHeads: Int
+    public let linearNumValueHeads: Int
+    public let linearKeyHeadDim: Int
+    public let linearValueHeadDim: Int
+    public let linearConvKernel: Int
+    public let rmsNormEps: Double
+    public let normWeightsShifted: Bool
+    public let deltaNetGate: String
+    public let routerDType: String
+    public let hcCount: Int
+    public let hcLowRank: Int
+    public let indexerHeads: Int
+    public let indexerHeadDim: Int
+    public let indexerBudget: Int
+    public let indexerCompressRatio: Int
+    public let pleLayer: Int
+    public let ngramSize: Int
+    public let ngramHeads: Int
+    public let pleConvKernel: Int
+    public let pleConvDilation: Int
+    public let maxPositionEmbeddings: Int
+}
+
 public struct Manifest: Decodable, Equatable, Sendable {
     public let magic: String
     public let versionMajor: Int
@@ -76,6 +101,7 @@ public struct Manifest: Decodable, Equatable, Sendable {
     /// already rejected any family this build does not know.
     public let modelFamily: String?
     public let qwen35: ManifestQwen35?
+    public let qwen4: ManifestQwen4?
 }
 
 public enum ManifestReader {
@@ -143,16 +169,33 @@ public enum ManifestReader {
             throw ModelError.indexCorrupt(
                 detail: "manifest requests removed TurboQuant KV runtime support")
         }
-        if try modelFamily(of: m) != nil {
+        if let family = try modelFamily(of: m) {
             // D2: a Qwen manifest is validated against the pinned Qwen
             // constants only; the Gemma default in `expecting` is ignored.
-            try validateArch(m.arch, expected: ArchConfig.qwen36_35B_A3B)
-            guard let qwen35 = m.qwen35 else {
+            switch family {
+            case .qwen35Moe:
+                try validateArch(m.arch, expected: ArchConfig.qwen36_35B_A3B)
+                guard let qwen35 = m.qwen35 else {
+                    throw ModelError.indexCorrupt(
+                        detail: "manifest.qwen35 is required for model family "
+                            + "\(ModelFamily.qwen35Moe.rawValue)")
+                }
+                try validateQwen35(qwen35)
+            case .qwen4Moe:
+                try validateArch(m.arch, expected: ArchConfig.qwen4_35B_A3B)
+                guard let qwen4 = m.qwen4 else {
+                    throw ModelError.indexCorrupt(
+                        detail: "manifest.qwen4 is required for model family "
+                            + "\(ModelFamily.qwen4Moe.rawValue)")
+                }
+                try validateQwen4(qwen4)
+            case .gemma4:
+                // The format codec never accepts an explicit Gemma family
+                // string; reaching here means a hand-built manifest.
                 throw ModelError.indexCorrupt(
-                    detail: "manifest.qwen35 is required for model family "
-                        + "\(ModelFamily.qwen35Moe.rawValue)")
+                    detail: "manifest.modelFamily \"\(ModelFamily.gemma4.rawValue)\" "
+                        + "is not a supported model family")
             }
-            try validateQwen35(qwen35)
             if let quant = m.quant {
                 try validateQuant(quant)
             } else {
@@ -173,16 +216,16 @@ public enum ManifestReader {
     }
 
     /// `nil` for a Gemma manifest (the key is absent — the pre-Qwen default),
-    /// `.qwen35Moe` for a Qwen manifest. The format codec rejects any other
-    /// value before this point; the guard here keeps `validate` safe even
-    /// when called with a hand-built manifest.
+    /// `.qwen35Moe` or `.qwen4Moe` for a Qwen manifest. The format codec
+    /// rejects any other value before this point; the guard here keeps
+    /// `validate` safe even when called with a hand-built manifest.
     private static func modelFamily(of m: Manifest) throws -> ModelFamily? {
         guard let name = m.modelFamily else { return nil }
-        guard ModelFamily(rawValue: name) == .qwen35Moe else {
+        guard let family = ModelFamily(rawValue: name), family != .gemma4 else {
             throw ModelError.indexCorrupt(
                 detail: "manifest.modelFamily \"\(name)\" is not a supported model family")
         }
-        return .qwen35Moe
+        return family
     }
 
     private static func validateQwen35(_ q: ManifestQwen35,
@@ -204,6 +247,39 @@ public enum ManifestReader {
         try check("qwen35.normWeightsShifted",  q.normWeightsShifted,  e.normWeightsShifted)
         try check("qwen35.attentionOutputGate", q.attentionOutputGate, e.attentionOutputGate)
         try check("qwen35.sharedExpertGate",    q.sharedExpertGate,    e.sharedExpertGate)
+    }
+
+    private static func validateQwen4(_ q: ManifestQwen4,
+                                      expected e: Qwen4Config = .qwen4_35B_A3B) throws {
+        func check<T: Equatable & CustomStringConvertible>(
+            _ field: String, _ actual: T, _ expected: T) throws {
+            if actual != expected {
+                throw ModelError.archMismatch(field: field,
+                                              expected: "\(expected)",
+                                              actual: "\(actual)")
+            }
+        }
+        try check("qwen4.linearNumKeyHeads",     q.linearNumKeyHeads,     e.linearNumKeyHeads)
+        try check("qwen4.linearNumValueHeads",   q.linearNumValueHeads,   e.linearNumValueHeads)
+        try check("qwen4.linearKeyHeadDim",      q.linearKeyHeadDim,      e.linearKeyHeadDim)
+        try check("qwen4.linearValueHeadDim",    q.linearValueHeadDim,    e.linearValueHeadDim)
+        try check("qwen4.linearConvKernel",      q.linearConvKernel,      e.linearConvKernel)
+        try check("qwen4.rmsNormEps",            q.rmsNormEps,            e.rmsNormEps)
+        try check("qwen4.normWeightsShifted",    q.normWeightsShifted,    e.normWeightsShifted)
+        try check("qwen4.deltaNetGate",          q.deltaNetGate,          e.deltaNetGate)
+        try check("qwen4.routerDType",           q.routerDType,           e.routerDType)
+        try check("qwen4.hcCount",               q.hcCount,               e.hcCount)
+        try check("qwen4.hcLowRank",             q.hcLowRank,             e.hcLowRank)
+        try check("qwen4.indexerHeads",          q.indexerHeads,          e.indexerHeads)
+        try check("qwen4.indexerHeadDim",        q.indexerHeadDim,        e.indexerHeadDim)
+        try check("qwen4.indexerBudget",         q.indexerBudget,         e.indexerBudget)
+        try check("qwen4.indexerCompressRatio",  q.indexerCompressRatio,  e.indexerCompressRatio)
+        try check("qwen4.pleLayer",              q.pleLayer,              e.pleLayer)
+        try check("qwen4.ngramSize",             q.ngramSize,             e.ngramSize)
+        try check("qwen4.ngramHeads",            q.ngramHeads,            e.ngramHeads)
+        try check("qwen4.pleConvKernel",         q.pleConvKernel,         e.pleConvKernel)
+        try check("qwen4.pleConvDilation",       q.pleConvDilation,       e.pleConvDilation)
+        try check("qwen4.maxPositionEmbeddings", q.maxPositionEmbeddings, e.maxPositionEmbeddings)
     }
 
     private static func validateQuant(_ quant: ManifestQuant) throws {
@@ -328,6 +404,32 @@ private extension ManifestQwen35 {
     }
 }
 
+private extension ManifestQwen4 {
+    init(wire: GTurboManifestQwen4V1) {
+        self.init(linearNumKeyHeads: wire.linearNumKeyHeads,
+                  linearNumValueHeads: wire.linearNumValueHeads,
+                  linearKeyHeadDim: wire.linearKeyHeadDim,
+                  linearValueHeadDim: wire.linearValueHeadDim,
+                  linearConvKernel: wire.linearConvKernel,
+                  rmsNormEps: wire.rmsNormEps,
+                  normWeightsShifted: wire.normWeightsShifted,
+                  deltaNetGate: wire.deltaNetGate,
+                  routerDType: wire.routerDType,
+                  hcCount: wire.hcCount,
+                  hcLowRank: wire.hcLowRank,
+                  indexerHeads: wire.indexerHeads,
+                  indexerHeadDim: wire.indexerHeadDim,
+                  indexerBudget: wire.indexerBudget,
+                  indexerCompressRatio: wire.indexerCompressRatio,
+                  pleLayer: wire.pleLayer,
+                  ngramSize: wire.ngramSize,
+                  ngramHeads: wire.ngramHeads,
+                  pleConvKernel: wire.pleConvKernel,
+                  pleConvDilation: wire.pleConvDilation,
+                  maxPositionEmbeddings: wire.maxPositionEmbeddings)
+    }
+}
+
 private extension Manifest {
     init(wire: GTurboManifestV1) {
         self.init(magic: wire.magic,
@@ -343,6 +445,7 @@ private extension Manifest {
                   numLayers: wire.numLayers,
                   expertStride: wire.expertStride,
                   modelFamily: wire.modelFamily,
-                  qwen35: wire.qwen35.map(ManifestQwen35.init(wire:)))
+                  qwen35: wire.qwen35.map(ManifestQwen35.init(wire:)),
+                  qwen4: wire.qwen4.map(ManifestQwen4.init(wire:)))
     }
 }
