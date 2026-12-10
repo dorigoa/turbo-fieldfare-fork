@@ -342,6 +342,83 @@ public struct Qwen4ChatFormat: Sendable {
         }
     }
 
+    // MARK: - Continuations
+
+    /// Tokens to append after a completed assistant turn to start a new user
+    /// turn — the Qwen4 counterpart of `QwenTokenizer.encodeTextContinuation`.
+    ///
+    /// The cached assistant turn ended on the model's IM_END stop token, which
+    /// the runtime does not keep in the KV cache (nor the template's newline
+    /// after it, which generation never reached), so the continuation re-emits
+    /// IM_END, opens the user turn exactly the way ``segments`` renders one,
+    /// and ends with the generation prompt for the requested effort. Every
+    /// piece sits on a special-token boundary, so an encode of the joined
+    /// history yields exactly the cached IDs plus this continuation.
+    public func encodeTextContinuation(userContent: String,
+                                       options: Qwen4ChatOptions = Qwen4ChatOptions()) throws -> [Int32] {
+        let effort = try options.resolvedEffort()
+        var segs: [Qwen4ChatSegment] = []
+        Self.special(&segs, "\n")
+        Self.renderUser(&segs, Qwen4ChatMessage(role: .user, content: .text(userContent)))
+        Self.appendGenerationPrompt(&segs, effort: effort)
+        let ids = try tokenIDs(for: segs)
+        return [tokenizer.imEndID] + ids
+    }
+
+    /// Tokens to append after a cached assistant turn that ended in tool
+    /// calls, once the tool results arrive — the Qwen4 counterpart of
+    /// `QwenTokenizer.encodeToolResultContinuation`, with the same algorithm.
+    ///
+    /// Render the conversation with and without the incoming tool turns; the
+    /// continuation is the suffix of the second render that follows the last
+    /// tool-call block of the assistant turn. The Qwen4 assistant turn closes
+    /// with IM_END (the stop token the runtime dropped) before the tool turns
+    /// open, so the suffix starts at that IM_END. Uniqueness fallback as in
+    /// Qwen3.6: when the two renders disagree before the call block, only a
+    /// unique match of the exact block tokens is trusted.
+    public func encodeToolResultContinuation(
+        cachedMessages: [Qwen4ChatMessage],
+        assistant: Qwen4ChatMessage,
+        incomingMessages: [Qwen4ChatMessage],
+        tools: [QwenChatValue]? = nil,
+        options: Qwen4ChatOptions = Qwen4ChatOptions()
+    ) throws -> [Int32] {
+        var promptOptions = options
+        promptOptions.addGenerationPrompt = true
+        let prefix = try encode(messages: cachedMessages + [assistant],
+                                tools: tools, options: promptOptions)
+        let full = try encode(messages: incomingMessages, tools: tools, options: promptOptions)
+        let callCount = assistant.toolCalls.count
+        let starts = prefix.indices.filter { prefix[$0] == tokenizer.toolCallStartID }
+        guard callCount > 0, starts.count >= callCount,
+              let callEnd = prefix.lastIndex(of: tokenizer.toolCallEndID) else {
+            throw Qwen4ChatFormatError.continuationBoundary(
+                reason: "cached assistant tool-call boundary is missing")
+        }
+        let callStart = starts[starts.count - callCount]
+        let callSequence = Array(prefix[callStart...callEnd])
+        // A verbatim-repeated call renders an identical token sequence, so
+        // requiring a unique match would drop the cache; the boundary is
+        // positional when both renders agree through the call block.
+        let suffixStart: Int
+        if full.count > callEnd, full[...callEnd] == prefix[...callEnd] {
+            suffixStart = callEnd + 1
+        } else {
+            let matches = full.subsequenceStartIndices(matching: callSequence)
+            guard matches.count == 1 else {
+                throw Qwen4ChatFormatError.continuationBoundary(
+                    reason: "cached assistant tool-call boundary is ambiguous")
+            }
+            suffixStart = matches[0] + callSequence.count
+        }
+        let suffix = Array(full[suffixStart...])
+        guard suffix.first == tokenizer.imEndID else {
+            throw Qwen4ChatFormatError.continuationBoundary(
+                reason: "tool-result continuation does not begin at the KV boundary")
+        }
+        return suffix
+    }
+
     // MARK: - Helpers
 
     /// Scaffolding (control tokens recognized); empty text emits no segment.
@@ -453,5 +530,16 @@ public struct Qwen4ChatFormat: Sendable {
     static func pythonTrimmed(_ text: String) -> String {
         String(text.drop(while: isPythonWhitespace)
             .reversed().drop(while: isPythonWhitespace).reversed())
+    }
+}
+
+private extension Array where Element: Equatable {
+    /// Start indices of every occurrence of `needle` (the Qwen3.6 continuation
+    /// helper, spelled again here because the existing ones are private).
+    func subsequenceStartIndices(matching needle: [Element]) -> [Int] {
+        guard !needle.isEmpty, needle.count <= count else { return [] }
+        return indices.dropLast(needle.count - 1).filter { start in
+            self[start..<(start + needle.count)].elementsEqual(needle)
+        }
     }
 }
