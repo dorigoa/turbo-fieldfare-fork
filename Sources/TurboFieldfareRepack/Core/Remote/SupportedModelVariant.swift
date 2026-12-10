@@ -118,10 +118,14 @@ public enum SupportedModelVariant: String, CaseIterable, Codable, Sendable {
         // verified-install.json add a few KB; the total is rounded up to
         // the next 100,000 bytes.
         case .qwen36: 19_551_400_000
-        // Provisional estimate from the pinned shard total plus repack
-        // overhead and tokenizer files, rounded up. S8 measures the real
-        // install and replaces this figure.
-        case .qwen4: 31_300_000_000
+        // From the S8 real install: model_weights.bin 1,621,974,272 bytes,
+        // 40 expert files of 452,984,832 bytes plus layout.json 22,493,846,
+        // 16 n-gram heads totalling 11,520,222,192 bytes plus layout.json
+        // 758, and 13,330,290 bytes of tokenizer files make 31,297,414,638
+        // manifest bytes (`--verify-install` reports 31,297,427,213 including
+        // manifest.json itself). verified-install.json adds 10,279 bytes; the
+        // total is rounded up to the next 100,000 bytes.
+        case .qwen4: 31_297_500_000
         }
     }
 
