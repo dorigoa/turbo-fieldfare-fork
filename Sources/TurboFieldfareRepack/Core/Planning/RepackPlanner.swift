@@ -320,6 +320,14 @@ enum RepackPlanner {
                             shardHeaders: [Safetensors.Header],
                             outputDir: String) throws -> RepackPlan {
 
+        // Qwen4 dispatch (migration S6): the Qwen4 tensor map lives in
+        // `Qwen4RepackMap`; the Gemma and Qwen 3.5 paths below are untouched.
+        if arch.modelFamily == GTurboModelFamily.qwen4Moe.rawValue {
+            return try Qwen4RepackMap.plan(meta: meta, arch: arch,
+                                           shardHeaders: shardHeaders,
+                                           outputDir: outputDir)
+        }
+
         // Companion tensors may live in different shards, so resolve them
         // through one global registry.
         var registry: [String: SourceTensor] = [:]
