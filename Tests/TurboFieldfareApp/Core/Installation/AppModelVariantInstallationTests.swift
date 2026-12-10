@@ -49,17 +49,22 @@ import TurboFieldfare
         #expect(AppModelVariant.int8.installNote == "~27 GB download; 16 GB memory recommended")
         #expect(AppModelVariant.qwen36.installNote
             == "~20 GB download; 16 GB memory recommended")
+        #expect(AppModelVariant.qwen4.installNote
+            == "~31 GB download; 16 GB memory recommended")
     }
 
-    /// S24 lifted the S4 filter: the pickers list every catalog variant, so
-    /// Qwen3.6 is selectable alongside the Gemma pair. `gemma4Variants` stays
-    /// as the catalog's own view of the Gemma entries.
+    /// S24 lifted the Gemma-only filter and S4 re-added one for Qwen4: the
+    /// pickers list `appPickerVariants`, every catalog variant except Qwen4
+    /// until S27 makes it selectable. `gemma4Variants` stays as the catalog's
+    /// own view of the Gemma entries.
     @Test func theAppOffersEveryCatalogVariant() {
-        #expect(AppModelVariant.allCases == [.int4, .int8, .qwen36])
+        #expect(AppModelVariant.allCases == [.int4, .int8, .qwen36, .qwen4])
         #expect(AppModelVariant.gemma4Variants == [.int4, .int8])
+        #expect(AppModelVariant.appPickerVariants == [.int4, .int8, .qwen36])
         #expect(AppModelVariant.int4.family == nil)
         #expect(AppModelVariant.int8.family == nil)
         #expect(AppModelVariant.qwen36.family != nil)
+        #expect(AppModelVariant.qwen4.family != nil)
         #expect(AppModelVariant.qwen36.quantProfile == .affine4)
     }
 }

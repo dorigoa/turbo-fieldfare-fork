@@ -86,6 +86,25 @@ import TurboFieldfareFormat
         #expect(variant.recommendedMinimumHostMemoryBytes == 16 << 30)
     }
 
+    /// Pinned from the checkpoint table (3.1) and D9. S4 allows no download,
+    /// so the sizes are the plan's figures, not a dry-run measurement; S8
+    /// measures the real install and may replace `installedBytes`.
+    @Test func qwen4VariantIsPinnedWithTheCheckpointValues() {
+        let variant = SupportedModelVariant.qwen4
+        #expect(variant.displayName == "Qwen4 35B-A3B (4-bit)")
+        #expect(variant.shortLabel == "Qwen4")
+        #expect(variant.repoID == "mlx-community/Qwen4-35B-A3B-4bit-text")
+        #expect(variant.revision == "a273992c21ffb7ce7fdfd67c360a6497d5bb364f")
+        #expect(variant.sourceIndexSHA256
+                == "189aef351de2337359ca5f46db86de309162ced960caa1d306a557ce14d20ac2")
+        #expect(variant.approximateDownloadBytes == 31_285_901_954)
+        #expect(variant.installedBytes == 31_300_000_000)
+        #expect(variant.defaultDirectoryName == "qwen4.gturbo")
+        #expect(variant.recommendedMinimumHostMemoryBytes == 16 << 30)
+        #expect(variant.family == .qwen4Moe)
+        #expect(variant.visionCompanionSource == nil)
+    }
+
     @Test func qwen36IsFoundByEveryIdentityItLeavesBehind() {
         let variant = SupportedModelVariant.qwen36
         #expect(SupportedModelVariant.variant(forSourceIndexSHA256: variant.sourceIndexSHA256)
@@ -103,8 +122,10 @@ import TurboFieldfareFormat
         #expect(SupportedModelVariant.int4.family == nil)
         #expect(SupportedModelVariant.int8.family == nil)
         #expect(SupportedModelVariant.qwen36.family == .qwen35Moe)
+        #expect(SupportedModelVariant.qwen4.family == .qwen4Moe)
         #expect(SupportedModelVariant.gemma4Variants == [.int4, .int8])
-        #expect(SupportedModelVariant.allCases.count == 3)
+        #expect(SupportedModelVariant.appPickerVariants == [.int4, .int8, .qwen36])
+        #expect(SupportedModelVariant.allCases.count == 4)
     }
 
     @Test func variantsAreFoundByEveryIdentityTheyLeaveBehind() {
