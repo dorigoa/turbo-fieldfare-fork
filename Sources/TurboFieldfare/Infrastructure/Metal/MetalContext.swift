@@ -158,6 +158,9 @@ public final class MetalContext: @unchecked Sendable {
         // own `qwen4_`-prefixed kernels and share no helpers.
         "qwen4_hyper",
         "qwen4_norms",
+        // After qwen4_norms: qwen4_rope defines the qwen4_rope_cossin helper
+        // the future qwen4_indexer module (S17) calls.
+        "qwen4_rope",
     ]
 
     /// Bundle locations for runtime shader modules.
@@ -188,6 +191,7 @@ public final class MetalContext: @unchecked Sendable {
         "qwen_moe": "Metal/Qwen",
         "qwen4_hyper": "Metal/Qwen4",
         "qwen4_norms": "Metal/Qwen4",
+        "qwen4_rope": "Metal/Qwen4",
     ]
 
     private static func shaderURL(module: String) -> URL? {
