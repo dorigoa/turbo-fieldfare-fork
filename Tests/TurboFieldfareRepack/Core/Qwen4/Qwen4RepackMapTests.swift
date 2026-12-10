@@ -285,4 +285,25 @@ import TurboFieldfareFormat
         #expect(heads == Set(0..<16))
         #expect(ngramBytes == 11_520_222_192)   // 3.4: 160,003,086 rows × 72 B
     }
+
+    /// S6 step 4: the manifest's five quantization slots resolve for Qwen4.
+    /// Embedding (`embed_tokens`, `lm_head`, unprefixed), attention
+    /// (`self_attn`, `linear_attn`, and the QSA `indexer`), the router (fed by
+    /// `mlp.shared_expert_gate` because the BF16 `mlp.gate` supplies no
+    /// quantized tensor), the shared expert, and the routed experts are all
+    /// 4-bit. The hyper-connection and PLE projections are quantized but
+    /// belong to no slot; `manifestQuantBitWidths` skips them for `qwen4_moe`
+    /// instead of failing, so this call returning at all proves the skip.
+    @Test func theManifestQuantSlotsResolveForQwen4() throws {
+        let fixture = try Self.fixture()
+        let plan = try RepackPlanner.plan(meta: fixture.meta, arch: fixture.arch,
+                                          shardHeaders: [fixture.header],
+                                          outputDir: "/tmp/S6-Qwen4-unused")
+        let bits = try plan.manifestQuantBitWidths()
+        #expect(bits.embedding == 4)
+        #expect(bits.attention == 4)
+        #expect(bits.router == 4)
+        #expect(bits.sharedExpert == 4)
+        #expect(bits.routedExpert == 4)
+    }
 }
