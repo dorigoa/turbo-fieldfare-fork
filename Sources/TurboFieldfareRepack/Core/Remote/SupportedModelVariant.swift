@@ -11,19 +11,23 @@ import TurboFieldfareFormat
 /// post-training 4-bit upload, which stays pinned only as the 8-bit model's
 /// image source (`VisionCompanionSource.gemma4PTQ4bit`). `int8` packs every
 /// quantized tensor at 8 bits. `qwen36` is the pinned MLX upload of Qwen
-/// 3.6 35B-A3B at 4 bits. Each variant is pinned by revision and by the
+/// 3.6 35B-A3B at 4 bits. `qwen4` is the pinned MLX text upload of Qwen4
+/// 35B-A3B at 4 bits, catalogued by the Qwen4 migration; its install path
+/// lands in S8. Each variant is pinned by revision and by the
 /// SHA-256 of its `model.safetensors.index.json`, so an upstream re-upload is
 /// refused instead of silently installed.
 public enum SupportedModelVariant: String, CaseIterable, Codable, Sendable {
     case int4
     case int8
     case qwen36
+    case qwen4
 
     public var displayName: String {
         switch self {
         case .int4: "Gemma 4 26B-A4B IT QAT 4-bit"
         case .int8: "Gemma 4 26B-A4B IT 8-bit"
         case .qwen36: "Qwen3.6 35B-A3B 4-bit"
+        case .qwen4: "Qwen4 35B-A3B (4-bit)"
         }
     }
 
@@ -35,6 +39,7 @@ public enum SupportedModelVariant: String, CaseIterable, Codable, Sendable {
         case .int4: "Gemma-4-26B-4bit-QAT"
         case .int8: "Gemma-4-26B-8bit"
         case .qwen36: "Qwen3.6-35B-A3B"
+        case .qwen4: "Qwen4"
         }
     }
 
@@ -43,6 +48,7 @@ public enum SupportedModelVariant: String, CaseIterable, Codable, Sendable {
         case .int4: "mlx-community/gemma-4-26B-A4B-it-qat-4bit"
         case .int8: "mlx-community/gemma-4-26b-a4b-it-8bit"
         case .qwen36: "mlx-community/Qwen3.6-35B-A3B-4bit"
+        case .qwen4: "mlx-community/Qwen4-35B-A3B-4bit-text"
         }
     }
 
@@ -51,6 +57,7 @@ public enum SupportedModelVariant: String, CaseIterable, Codable, Sendable {
         case .int4: "0e3cbab38ce568cf6e23543010d08d03b731910c"
         case .int8: "33c6d23798a0af159529890f79329206dbfbd73c"
         case .qwen36: "38740b847e4cb78f352aba30aa41c76e08e6eb46"
+        case .qwen4: "a273992c21ffb7ce7fdfd67c360a6497d5bb364f"
         }
     }
 
@@ -59,6 +66,7 @@ public enum SupportedModelVariant: String, CaseIterable, Codable, Sendable {
         case .int4: "5455e83705bbdd4e3702c7d4f9d49d4900e84533036628f74500538075dd5c80"
         case .int8: "4b96ec862d7ae3f8d150b22b295cefcc9b5ef5e83f172f530dc1f2d2c11339cc"
         case .qwen36: "0b28df60e33753a14e816d3b31577ae2c93884c58430a4a6de6ae9ea483842ea"
+        case .qwen4: "189aef351de2337359ca5f46db86de309162ced960caa1d306a557ce14d20ac2"
         }
     }
 
@@ -79,6 +87,10 @@ public enum SupportedModelVariant: String, CaseIterable, Codable, Sendable {
         // payload bytes in 308 ranges, plus 513,665 bytes of index, config
         // and safetensors headers, plus 19,998,246 bytes of tokenizer files.
         case .qwen36: 20_166_695_111
+        // The pinned checkpoint table (3.1): 7 shards totalling
+        // 31,285,901,954 bytes. S4 allows no download, so this is the plan's
+        // figure, not a dry-run measurement.
+        case .qwen4: 31_285_901_954
         }
     }
 
@@ -106,6 +118,10 @@ public enum SupportedModelVariant: String, CaseIterable, Codable, Sendable {
         // verified-install.json add a few KB; the total is rounded up to
         // the next 100,000 bytes.
         case .qwen36: 19_551_400_000
+        // Provisional estimate from the pinned shard total plus repack
+        // overhead and tokenizer files, rounded up. S8 measures the real
+        // install and replaces this figure.
+        case .qwen4: 31_300_000_000
         }
     }
 
@@ -117,6 +133,7 @@ public enum SupportedModelVariant: String, CaseIterable, Codable, Sendable {
         case .int4: "gemma4.gturbo"
         case .int8: "gemma4-8bit.gturbo"
         case .qwen36: "qwen36.gturbo"
+        case .qwen4: "qwen4.gturbo"
         }
     }
 
@@ -129,6 +146,9 @@ public enum SupportedModelVariant: String, CaseIterable, Codable, Sendable {
         // The S6 dry run measures disk sizes, not memory; the figure stays
         // at the 16 GB Mac class the 8-bit variant already targets.
         case .qwen36: 16 << 30
+        // Same 16 GB Mac class as Qwen3.6; the Qwen4 figure is not measured
+        // until S8.
+        case .qwen4: 16 << 30
         }
     }
 
@@ -146,6 +166,7 @@ public enum SupportedModelVariant: String, CaseIterable, Codable, Sendable {
         switch self {
         case .int4, .int8: nil
         case .qwen36: .qwen35Moe
+        case .qwen4: .qwen4Moe
         }
     }
 
@@ -253,6 +274,7 @@ extension SupportedModelVariant {
         case .int4: .gemma4QAT4bit
         case .int8: .gemma4PTQ4bit
         case .qwen36: nil
+        case .qwen4: nil
         }
     }
 }
