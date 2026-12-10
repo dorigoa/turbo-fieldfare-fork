@@ -11,6 +11,14 @@ public struct RemoteRepackPlanSummary: Sendable, Equatable {
         public let routedExpert: Int
     }
 
+    /// One `ngram/head_HH.bin` file of the Qwen4 plan (D8/C5); the table is
+    /// empty for every family that has no n-gram tables.
+    public struct NgramFile: Sendable, Equatable {
+        public let fileName: String
+        public let rows: UInt64
+        public let bytes: UInt64
+    }
+
     public let quantBits: QuantBits
     /// `model_weights.bin`: index page plus resident payload.
     public let residentFileBytes: UInt64
@@ -34,6 +42,13 @@ public struct RemoteRepackPlanSummary: Sendable, Equatable {
     public let residentIndexSHA256: String
     /// Canonical copy-plan fingerprint, as stored in a resume checkpoint.
     public let planFingerprint: String
+    /// The sixteen `ngram/head_HH.bin` files, sorted by head (Qwen4 only).
+    public let ngramFiles: [NgramFile]
+    /// All n-gram head files together; equal to the bytes an install
+    /// downloads for the tables (72 = 64 weight + 4 scales + 4 biases).
+    public let ngramTotalBytes: UInt64
+    /// Size of `ngram/layout.json`, encoded exactly as the install writes it.
+    public let ngramLayoutBytes: UInt64
 
     /// Model payload the install writes: resident file plus layer files.
     public var payloadOutputBytes: UInt64 { residentFileBytes + packedExpertBytes }
@@ -63,11 +78,16 @@ public struct RemoteRepackMetadataEstimate: Sendable, Equatable {
 }
 
 extension RemoteRepackPlanSummary {
-    init(plan: RepackPlan, rangePlan: RangeCopyPlan) throws {
+    init(plan: RepackPlan,
+         rangePlan: RangeCopyPlan,
+         ngramPlan: Qwen4NgramPlan? = nil) throws {
         let bits = try plan.manifestQuantBitWidths()
         let routedLayers = plan.layers.filter { $0.expertsPerLayer > 0 }
         let stride = routedLayers.first?.expertStride ?? 0
         let layout = try GTurboJSON.encodeLayout(plan: plan, expertStride: stride)
+        let ngramLayoutBytes = ngramPlan == nil
+            ? 0
+            : UInt64(try Qwen4NgramLayoutV1.encode(plan: ngramPlan!).count)
         self.init(
             quantBits: QuantBits(embedding: bits.embedding,
                                  attention: bits.attention,
@@ -85,6 +105,11 @@ extension RemoteRepackPlanSummary {
             layoutBytes: UInt64(layout.count),
             excludedMultimodalTensorCount: plan.excludedMultimodalTensorNames.count,
             residentIndexSHA256: rangePlan.residentIndexSha256,
-            planFingerprint: rangePlan.canonicalFingerprint)
+            planFingerprint: rangePlan.canonicalFingerprint,
+            ngramFiles: ngramPlan?.heads.map {
+                NgramFile(fileName: $0.fileName, rows: $0.rows, bytes: $0.fileSize)
+            } ?? [],
+            ngramTotalBytes: ngramPlan?.totalBytes ?? 0,
+            ngramLayoutBytes: ngramLayoutBytes)
     }
 }
