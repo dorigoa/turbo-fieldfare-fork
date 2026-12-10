@@ -262,6 +262,73 @@ import TurboFieldfareValidationSupport
                 "ties must go to the lowest index")
     }
 
+    // MARK: - Shared-expert gate (existing INT4 GEMV + sigmoid, S14 step 4)
+
+    /// Quantized row fixture packer (S13 report: `packRows` precedent).
+    private static func packRow(_ row: Quantization.Int4AffineRow)
+        -> (packed: [UInt8], scales: [UInt16], biases: [UInt16]) {
+        (packed: row.packed, scales: row.scales, biases: row.biases)
+    }
+
+    private static func runSharedGate(n: Int, seed: UInt64) throws {
+        var rng = SeedTree(seed).key("shared-gate-\(n)")
+        let w = (0..<n).map { _ in rng.uniform(-1.0, 1.0) }
+        let x = (0..<n).map { _ in Float16(rng.uniform(-2.0, 2.0)) }
+        let row = Quantization.quantizeInt4Affine(w)
+        let packed = packRow(row)
+
+        let ctx = try MetalContext()
+        let gemv = try DequantInt4GEMV(context: ctx)
+        let router = try QwenRouter(context: ctx)
+        guard let wBuf = ctx.device.makeBuffer(bytes: packed.packed,
+                                               length: packed.packed.count,
+                                               options: .storageModeShared),
+              let sBuf = packed.scales.withUnsafeBufferPointer({ p in
+                  ctx.device.makeBuffer(bytes: p.baseAddress!,
+                                        length: p.count * 2,
+                                        options: .storageModeShared)
+              }),
+              let bBuf = packed.biases.withUnsafeBufferPointer({ p in
+                  ctx.device.makeBuffer(bytes: p.baseAddress!,
+                                        length: p.count * 2,
+                                        options: .storageModeShared)
+              }),
+              let xBuf = Fp16Buffer.make(ctx.device, halves: x),
+              let yBuf = Fp16Buffer.make(ctx.device, count: 1),
+              let sgBuf = Fp16Buffer.make(ctx.device, count: 1)
+        else {
+            Issue.record("shared gate alloc failed"); return
+        }
+
+        let cb = ctx.queue.makeCommandBuffer()!
+        gemv.encode(commandBuffer: cb, weights: wBuf, scales: sBuf,
+                    biases: bBuf, x: xBuf, y: yBuf, m: 1, n: UInt32(n))
+        router.encodeSigmoid(commandBuffer: cb, x: yBuf, out: sgBuf, count: 1)
+        cb.commit(); cb.waitUntilCompleted()
+
+        // Reference: FP32 GEMV on the dequantized row, narrowed to FP16 like
+        // the kernel's y buffer, then the FP16 sigmoid.
+        let dot = DequantInt4GemvRef.apply(weightRows: [row],
+                                           x: x.map { Float($0) }, n: n)[0]
+        let expected = 1.0 / (1.0 + exp(-Double(Float16(dot))))
+        let actual = Fp16Buffer.read(sgBuf, count: 1)[0]
+        let rel = RelError.boundedRel(actual: [actual],
+                                      reference: [Float(expected)],
+                                      absFloor: 1e-3)
+        Self.note("shared gate n=\(n) sg=\(actual)", rel)
+        #expect(rel < Tolerance.fp16Reduction,
+                "shared gate n=\(n): rel=\(rel)")
+    }
+
+    @Test func sharedGate_small() throws {
+        try Self.runSharedGate(n: 128, seed: 0x14D0)
+    }
+
+    @Test func sharedGate_real() throws {
+        // 3.5 "Blocco MoE": W_sg is 1 x 2048 at 4 bits, sg = sigmoid(W_sg*x).
+        try Self.runSharedGate(n: 2048, seed: 0x14D2)
+    }
+
     @Test func gatedNorm_small() throws {
         for t in [1, 7] {
             try Self.runGated(headDim: 16, numHeads: 3, tokens: t,
