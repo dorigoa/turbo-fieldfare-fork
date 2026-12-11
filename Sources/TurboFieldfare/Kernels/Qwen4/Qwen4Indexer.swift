@@ -33,9 +33,13 @@ final class Qwen4Indexer {
     static let eps: Float = 1e-6
 
     private let psoPrepare: MTLComputePipelineState
+    private let psoSelect: MTLComputePipelineState
+    private let psoMerge: MTLComputePipelineState
 
     init(context: MetalContext) throws {
         self.psoPrepare = try context.pipeline("qwen4_indexer_prepare")
+        self.psoSelect = try context.pipeline("qwen4_indexer_select")
+        self.psoMerge = try context.pipeline("qwen4_indexer_merge")
     }
 
     /// `qwen4_indexer_prepare`: from the FP16 `u [T][640]` to the FP32
@@ -83,6 +87,93 @@ final class Qwen4Indexer {
         enc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
                                  threadsPerThreadgroup: MTLSize(width: 128,
                                                                 height: 1, depth: 1))
+        enc.endEncoding()
+    }
+
+    /// Candidate buffer geometry: per (query, slice) the kernel keeps at
+    /// most `Self.topK` candidates.
+    static let candidateStride = topK   // 512
+
+    /// `qwen4_indexer_select`: the exact top-512 of each (query, slice)
+    /// block range.
+    ///
+    /// Grid: `numSlices × queries` threadgroups of 128 threads. Query `t`
+    /// at position `positions[t]` sees `nc = (p + 1) / 4` blocks; slice `s`
+    /// covers blocks `[s·blocksPerSlice, min((s+1)·blocksPerSlice, nc))`.
+    /// A query with `nc ≤ 512` (dense rule) and empty slices write count 0;
+    /// `qwen4_indexer_merge` handles the dense case from the position.
+    ///
+    /// `qIdx` the FP32 `[T][4][128]` prepare output, `blockKeys` the FP16
+    /// `[maxBlocks][128]` keys, `positions` the `UInt32 [T]` buffer.
+    /// Candidates out: `candScore` / `candId` FP32/`UInt32`
+    /// `[T][numSlices][512]`, `candCount` `UInt32 [T][numSlices]`.
+    ///
+    /// `blocksPerSlice · numSlices` must cover the largest `nc` of the
+    /// call (decode: 1 query, many slices; prefill: T queries, 1 slice).
+    func encodeSelect(commandBuffer: MTLCommandBuffer,
+                      qIdx: MTLBuffer, qIdxOffset: Int = 0,
+                      blockKeys: MTLBuffer, blockKeysOffset: Int = 0,
+                      positions: MTLBuffer, positionsOffset: Int = 0,
+                      candScore: MTLBuffer, candScoreOffset: Int = 0,
+                      candId: MTLBuffer, candIdOffset: Int = 0,
+                      candCount: MTLBuffer, candCountOffset: Int = 0,
+                      queries: Int,
+                      numSlices: Int,
+                      blocksPerSlice: Int) {
+        guard queries > 0, numSlices > 0, blocksPerSlice > 0 else { return }
+        guard let enc = commandBuffer.makeComputeCommandEncoder() else { return }
+        enc.setComputePipelineState(psoSelect)
+        enc.setBuffer(qIdx,       offset: qIdxOffset,       index: 0)
+        enc.setBuffer(blockKeys,  offset: blockKeysOffset,  index: 1)
+        enc.setBuffer(positions,  offset: positionsOffset,  index: 2)
+        enc.setBuffer(candScore,  offset: candScoreOffset,  index: 3)
+        enc.setBuffer(candId,     offset: candIdOffset,     index: 4)
+        enc.setBuffer(candCount,  offset: candCountOffset,  index: 5)
+        var ns = UInt32(numSlices)
+        var bps = UInt32(blocksPerSlice)
+        enc.setBytes(&ns,  length: MemoryLayout<UInt32>.size, index: 6)
+        enc.setBytes(&bps, length: MemoryLayout<UInt32>.size, index: 7)
+        // Grid: x = slice, y = query; 128 threads (one key dimension each).
+        enc.dispatchThreadgroups(MTLSize(width: numSlices, height: queries,
+                                         depth: 1),
+                                 threadsPerThreadgroup: MTLSize(width: 128,
+                                                                height: 1,
+                                                                depth: 1))
+        enc.endEncoding()
+    }
+
+    /// `qwen4_indexer_merge`: the global top-512 per query.
+    ///
+    /// One threadgroup of 128 threads per query. Writes `blockIds` the
+    /// `Int32 [T][512]` selection in total order (score descending, ties by
+    /// lowest block id) and `dense` the `UInt32 [T]` flag: 1 when
+    /// `nc ≤ 512` — in that case `blockIds` holds `0 .. nc−1` (every
+    /// block, `S = {0..p}`) and the sparse selection does not apply.
+    func encodeMerge(commandBuffer: MTLCommandBuffer,
+                     candScore: MTLBuffer, candScoreOffset: Int = 0,
+                     candId: MTLBuffer, candIdOffset: Int = 0,
+                     candCount: MTLBuffer, candCountOffset: Int = 0,
+                     positions: MTLBuffer, positionsOffset: Int = 0,
+                     blockIds: MTLBuffer, blockIdsOffset: Int = 0,
+                     dense: MTLBuffer, denseOffset: Int = 0,
+                     queries: Int,
+                     numSlices: Int) {
+        guard queries > 0, numSlices > 0 else { return }
+        guard let enc = commandBuffer.makeComputeCommandEncoder() else { return }
+        enc.setComputePipelineState(psoMerge)
+        enc.setBuffer(candScore,  offset: candScoreOffset,  index: 0)
+        enc.setBuffer(candId,     offset: candIdOffset,     index: 1)
+        enc.setBuffer(candCount,  offset: candCountOffset,  index: 2)
+        enc.setBuffer(positions,  offset: positionsOffset,  index: 3)
+        enc.setBuffer(blockIds,   offset: blockIdsOffset,   index: 4)
+        enc.setBuffer(dense,      offset: denseOffset,      index: 5)
+        var ns = UInt32(numSlices)
+        enc.setBytes(&ns, length: MemoryLayout<UInt32>.size, index: 6)
+        // Grid: x = query; 128 threads (thread 0 runs the reservoir).
+        enc.dispatchThreadgroups(MTLSize(width: queries, height: 1, depth: 1),
+                                 threadsPerThreadgroup: MTLSize(width: 128,
+                                                                height: 1,
+                                                                depth: 1))
         enc.endEncoding()
     }
 }

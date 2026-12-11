@@ -154,3 +154,299 @@ void qwen4_indexer_prepare(
         }
     }
 }
+
+// ============================================================================
+// Exact top-512 block selection (S17 step 3), in two kernels.
+//
+//   qwen4_indexer_select: grid = slices × queries. One threadgroup (128
+//   threads, one key dimension per thread) per (query, slice) streams the
+//   slice's blocks n < nc(p), computes
+//       score_n = Σ_h relu(q_idx_h · kb_n) / sqrt(128)      (FP32)
+//   and keeps the slice's best 512 in threadgroup memory: a threshold
+//   (the worst kept candidate, cs[511]) plus a candidate buffer of capacity
+//   1024, compacted with a bitonic sort when it fills. The first 1024
+//   accepted blocks fill the buffer unconditionally; after that a block is
+//   accepted only if it beats the threshold in the TOTAL order
+//   (score descending, id ascending — the S17 card's tie rule), which keeps
+//   the selection exact: every block the threshold rejects is worse than
+//   the final 512th, so the slice's best 512 always survive. The output is
+//   the slice's top min(512, blocks) in total order.
+//
+//   qwen4_indexer_merge: one threadgroup (128 threads) per query. Thread 0
+//   streams the slices' candidate lists into an exact 512-reservoir
+//   (append until full, then replace the worst under the total order);
+//   because each slice's list already holds that slice's best 512, the
+//   reservoir holds the global best 512. The threadgroup then bitonic-sorts
+//   the 512 and writes blockIds[q][0..512) (Int32, total order) plus the
+//   dense flag: nc ≤ 512 → dense = 1 and the ids are 0..nc−1 (every block,
+//   S = {0..p}); otherwise dense = 0.
+//
+// Exactness: the per-slice top 512 contains every block of the slice that
+// is in the global top 512 (a rejected block is worse than the slice's
+// 512th, hence worse than the global 512th), and the merge reservoir keeps
+// the best 512 of their union. Ties are resolved by the lowest id in both
+// kernels, matching the CPU reference `Qwen4IndexerRef.selectTopBlocks`.
+// ============================================================================
+
+constant constexpr uint kQwen4IndexerSelectThreads = 128;
+constant constexpr uint kQwen4IndexerCandCap  = 1024;   // candidate buffer
+constant constexpr uint kQwen4IndexerTopK     = 512;    // blocks per query
+
+// The total order: a precedes b when a's score is higher, or the scores
+// are equal and a's block id is lower (ties: lowest index, S17 card).
+static inline bool qwen4_indexer_better(float sa, uint ia,
+                                        float sb, uint ib) {
+    return sa > sb || (sa == sb && ia < ib);
+}
+
+// Bitonic sort of (score, id) pairs, best first under the total order.
+// n is a power of two; every thread of the 128-thread threadgroup calls
+// it (the barriers are inside).
+static inline void qwen4_indexer_bitonic(threadgroup float* s,
+                                         threadgroup uint* i,
+                                         uint n, uint tid) {
+    for (uint k = 2u; k <= n; k <<= 1) {
+        for (uint j = k >> 1; j > 0; j >>= 1) {
+            for (uint idx = tid; idx < n;
+                 idx += kQwen4IndexerSelectThreads) {
+                const uint l = idx ^ j;
+                if (l > idx) {
+                    const bool ascending = ((idx & k) == 0u);
+                    const bool swap = ascending
+                        ? qwen4_indexer_better(s[l], i[l], s[idx], i[idx])
+                        : qwen4_indexer_better(s[idx], i[idx], s[l], i[l]);
+                    if (swap) {
+                        const float ts = s[idx]; s[idx] = s[l]; s[l] = ts;
+                        const uint ti = i[idx]; i[idx] = i[l]; i[l] = ti;
+                    }
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Select: per (query, slice) the best 512 blocks under the total order.
+// `qIdx` [T][4*128] FP32 (the prepare output), `blockKeys` [maxBlocks][128]
+// FP16, `positions` [T] UInt32. Candidates out: `candScore` / `candId`
+// [T][slices][512], `candCount` [T][slices] (≤ 512; 0 for a dense query or
+// an empty slice).
+// ----------------------------------------------------------------------------
+[[kernel]]
+void qwen4_indexer_select(
+    device const float* qIdx       [[buffer(0)]],
+    device const half*  blockKeys  [[buffer(1)]],
+    device const uint*  positions  [[buffer(2)]],
+    device float*       candScore  [[buffer(3)]],
+    device uint*        candId     [[buffer(4)]],
+    device uint*        candCount  [[buffer(5)]],
+    constant uint&      slices     [[buffer(6)]],
+    constant uint&      blocksPerSlice [[buffer(7)]],
+    uint2 tgid  [[threadgroup_position_in_grid]],   // x = slice, y = query
+    uint2 tid2  [[thread_position_in_threadgroup]]
+) {
+    threadgroup float qRow[4 * 128];
+    threadgroup float red[4 * 4];          // [head][warp] partial sums
+    threadgroup float cs[kQwen4IndexerCandCap];
+    threadgroup uint  ci[kQwen4IndexerCandCap];
+    threadgroup uint  cnt;
+    threadgroup bool  compacted;           // the kept region is sorted
+
+    const uint tid = tid2.x;               // 128 threads, one per dimension
+    const uint query = tgid.y;
+    const uint slice = tgid.x;
+    const uint p = positions[query];
+    const uint nc = (p + 1u) / 4u;
+
+    if (tid == 0) {
+        cnt = 0;
+        compacted = false;
+    }
+
+    // The dense rule (nc ≤ 512) and the empty slices write no candidates;
+    // the merge kernel handles the dense case from the position alone.
+    const uint nStart = slice * blocksPerSlice;
+    if (nc <= kQwen4IndexerTopK || nStart >= nc) {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (tid == 0) {
+            candCount[size_t(query) * slices + slice] = 0;
+        }
+        return;
+    }
+
+    // Stage the query row: 512 FP32 values, 4 values per thread.
+    for (uint i = tid; i < 512u; i += kQwen4IndexerSelectThreads) {
+        qRow[i] = qIdx[size_t(query) * 512u + i];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const uint nEnd = min(nStart + blocksPerSlice, nc);
+    const uint lane = tid & 31u;
+    const uint warp = tid >> 5u;
+
+    for (uint n = nStart; n < nEnd; n++) {
+        device const half* kb = blockKeys + size_t(n) * 128u;
+        // The four per-head partial products, one dimension per thread.
+        float part[4];
+        for (uint h = 0; h < 4u; h++) {
+            part[h] = qRow[h * 128u + tid] * float(kb[tid]);
+        }
+        // Per-head reduction: simd tree, then the 4 warp partials.
+        for (uint h = 0; h < 4u; h++) {
+            const float v = simd_sum(part[h]);
+            if (lane == 0u) {
+                red[h * 4u + warp] = v;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (tid == 0) {
+            float score = 0.0f;
+            for (uint h = 0; h < 4u; h++) {
+                const float s = red[h * 4u + 0] + red[h * 4u + 1]
+                              + red[h * 4u + 2] + red[h * 4u + 3];
+                score += max(s, 0.0f);
+            }
+            score = score / sqrt(128.0f);
+
+            // Filling (before the first compaction): accept unconditionally.
+            // After that the kept region cs[0..512) is sorted best first and
+            // cs[511] is the threshold: accept only a block that beats it
+            // under the total order. A rejected block is worse than every
+            // kept candidate at every later step (the kept 512th only
+            // improves), so it can never re-enter the final top 512.
+            bool accept = true;
+            if (compacted) {
+                accept = qwen4_indexer_better(score, n, cs[511], ci[511]);
+            }
+            if (accept) {
+                cs[cnt] = score;
+                ci[cnt] = n;
+                cnt++;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        // Compact when the buffer fills: sort all 1024, keep the best 512.
+        if (cnt == kQwen4IndexerCandCap) {
+            qwen4_indexer_bitonic(cs, ci, kQwen4IndexerCandCap, tid);
+            if (tid == 0) {
+                cnt = kQwen4IndexerTopK;
+                compacted = true;
+            }
+        }
+    }
+
+    // Final: pad the buffer with sentinels, sort, write the top min(512, cnt).
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0) {
+        for (uint i = cnt; i < kQwen4IndexerCandCap; i++) {
+            cs[i] = -1e30f;
+            ci[i] = 0xFFFFFFFFu;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    qwen4_indexer_bitonic(cs, ci, kQwen4IndexerCandCap, tid);
+
+    const uint outCount = min(cnt, kQwen4IndexerTopK);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0) {
+        const size_t base = (size_t(query) * slices + slice) * 512u;
+        candCount[size_t(query) * slices + slice] = outCount;
+        for (uint i = 0; i < outCount; i++) {
+            candScore[base + i] = cs[i];
+            candId[base + i] = ci[i];
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Merge: per query, the global top 512 of the slices' candidates.
+// `blockIds` [T][512] Int32 (total order, best first), `dense` [T] UInt32
+// (1 when nc ≤ 512). Thread 0 runs the reservoir alone; the sort and the
+// write are parallel.
+// ----------------------------------------------------------------------------
+[[kernel]]
+void qwen4_indexer_merge(
+    device const float* candScore  [[buffer(0)]],
+    device const uint*  candId     [[buffer(1)]],
+    device const uint*  candCount  [[buffer(2)]],
+    device const uint*  positions  [[buffer(3)]],
+    device int*         blockIds   [[buffer(4)]],
+    device uint*        dense      [[buffer(5)]],
+    constant uint&      slices     [[buffer(6)]],
+    uint2 tgid  [[threadgroup_position_in_grid]],   // x = query
+    uint2 tid2  [[thread_position_in_threadgroup]]
+) {
+    threadgroup float ms[512];
+    threadgroup uint  mi[512];
+    threadgroup uint  mCntSlot;
+
+    const uint tid = tid2.x;
+    const uint query = tgid.x;
+    const uint p = positions[query];
+    const uint nc = (p + 1u) / 4u;
+
+    if (nc <= kQwen4IndexerTopK) {
+        // Dense: every block is selected, S = {0..p}.
+        if (tid == 0) { dense[query] = 1; }
+        for (uint i = tid; i < 512u; i += kQwen4IndexerSelectThreads) {
+            blockIds[query * 512u + i] = (i < nc) ? int(i) : 0;
+        }
+        return;
+    }
+
+    if (tid == 0) {
+        // Exact 512-reservoir over the union of the slices' lists: each
+        // slice's list already holds that slice's best 512 under the total
+        // order, so the reservoir's final 512 are the global best 512.
+        uint mCnt = 0;
+        for (uint s = 0; s < slices; s++) {
+            const size_t cBase = (size_t(query) * slices + s) * 512u;
+            const uint c = candCount[query * slices + s];
+            for (uint i = 0; i < c; i++) {
+                const float sc = candScore[cBase + i];
+                const uint id = candId[cBase + i];
+                if (mCnt < 512u) {
+                    ms[mCnt] = sc;
+                    mi[mCnt] = id;
+                    mCnt++;
+                } else {
+                    // The worst slot: the entry that is not better than any
+                    // other under the total order.
+                    uint worst = 0;
+                    for (uint j = 1; j < 512u; j++) {
+                        if (!qwen4_indexer_better(ms[j], mi[j],
+                                                  ms[worst], mi[worst])) {
+                            worst = j;
+                        }
+                    }
+                    if (qwen4_indexer_better(sc, id, ms[worst], mi[worst])) {
+                        ms[worst] = sc;
+                        mi[worst] = id;
+                    }
+                }
+            }
+        }
+        mCntSlot = mCnt;
+        dense[query] = 0;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Defensive padding: the reservoir always fills when nc > 512 (the
+    // slices' lists hold at least min(nc, 512) entries between them), but
+    // pad so the sort below is always over 512 valid-or-sentinel pairs.
+    if (tid == 0 && mCntSlot < 512u) {
+        for (uint i = mCntSlot; i < 512u; i++) {
+            ms[i] = -1e30f;
+            mi[i] = 0xFFFFFFFFu;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    qwen4_indexer_bitonic(ms, mi, 512u, tid);
+
+    for (uint i = tid; i < 512u; i += kQwen4IndexerSelectThreads) {
+        blockIds[query * 512u + i] = int(mi[i]);
+    }
+}
