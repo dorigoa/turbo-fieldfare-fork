@@ -606,4 +606,166 @@ struct Qwen4ForwardRunnerTests {
         #expect(minCosine >= 0.995,
                 "hidden_p0 layer1 minimum cosine \(minCosine) < 0.995 (C8)")
     }
+
+    /// S21 step 6: the layer-3 attention block reproduces the mlx-lm golden
+    /// `layer3_internals.json` for all five tokens of p0 (C8: cosine ≥ 0.995
+    /// per quantity): GR, q/k/v projections and norms, precise RoPE, the
+    /// indexer quantities, the attention output, the gate, the o projection
+    /// and `H_out`. The p0 positions are under the 2.048-token budget, so
+    /// the attention is the dense causal case. Same prefix pattern as steps
+    /// 3–5: the work buffers hold the last token of a run, so the test
+    /// re-runs each prefix and reads the internals of token `end`.
+    @Test("the layer-3 attention matches the mlx-lm golden")
+    func layer3AttentionMatchesGolden() async throws {
+        let env = try makeEnvironment()
+        let runner = env.runner
+        let hiddenSize = runner.model.config.hiddenSize
+        let ids = try promptIDs("p0")
+        #expect(ids.count == 5)
+        let logits = try #require(env.device.makeBuffer(
+            length: env.model.config.vocabSize * MemoryLayout<Float16>.size,
+            options: .storageModeShared))
+
+        let queryHeads = Qwen4Attention.queryHeads
+        let kvHeads = Qwen4Attention.kvHeads
+        let headDim = Qwen4Attention.headDim
+        let indexerHeads = runner.qwen4.indexerHeads
+        let indexerHeadDim = runner.qwen4.indexerHeadDim
+
+        struct RowSpec {
+            let byteOffset: Int
+            let count: Int
+            let isFP32: Bool
+            init(_ byteOffset: Int, _ count: Int, _ isFP32: Bool) {
+                self.byteOffset = byteOffset
+                self.count = count
+                self.isFP32 = isFP32
+            }
+        }
+        let specs: [String: RowSpec] = [
+            "gr_attn_x": RowSpec(0, hiddenSize, false),
+            "q": RowSpec(0, queryHeads * headDim, false),
+            "gate": RowSpec(0, queryHeads * headDim, false),
+            "k": RowSpec(0, kvHeads * headDim, false),
+            "v": RowSpec(0, kvHeads * headDim, false),
+            "q_rope": RowSpec(0, queryHeads * headDim, false),
+            "k_rope": RowSpec(0, kvHeads * headDim, false),
+            "idx_q": RowSpec(0, indexerHeads * indexerHeadDim, true),
+            // `idx_kraw` is the trailing 128 elements of the u projection.
+            "idx_kraw": RowSpec(indexerHeads * indexerHeadDim * MemoryLayout<Float16>.size,
+                                indexerHeadDim, false),
+            "attn_out": RowSpec(0, queryHeads * headDim, false),
+            "gated": RowSpec(0, queryHeads * headDim, false),
+            "mixer_out": RowSpec(0, hiddenSize, false),
+            "H_out": RowSpec(0, runner.hWidth, true),
+        ]
+
+        var actual: [String: [[Float]]] = [:]
+        // The block keys live in the cache (written when a run completes a
+        // block, i.e. at positions ≡ 3 mod 4): p0 completes block 0 at
+        // position 3, and the golden holds that single row.
+        var blockKeysRows: [[Float]] = []
+        for end in 0..<ids.count {
+            runner.reset()
+            runner.debugInternalsLayer = 3
+            runner.debugStopAfterLayer = 3
+            for position in 0...end {
+                try await runner.produce(
+                    token: ids[position], position: position, into: logits)
+            }
+            let tapped = runner.tappedInternals
+            guard !tapped.isEmpty else {
+                Issue.record("no internals tapped after prefix \(end)"); return
+            }
+            for (key, spec) in specs {
+                guard let buffer = tapped[key] else {
+                    Issue.record("missing internal \(key)"); return
+                }
+                let row = spec.isFP32
+                    ? Self.readFP32(buffer, byteOffset: spec.byteOffset, count: spec.count)
+                    : Self.readFP16(buffer, byteOffset: spec.byteOffset, count: spec.count)
+                actual[key, default: []].append(row)
+            }
+            if end >= 3 {
+                guard let slot = runner.cache.attentionSlot[3] else {
+                    Issue.record("no attention slot for layer 3"); return
+                }
+                blockKeysRows.append(
+                    Self.readFP16(runner.cache.blockKeyBuffers[slot],
+                                  byteOffset: 0, count: indexerHeadDim))
+            }
+        }
+
+        // C8: cosine ≥ 0.995 for every float internal quantity, over all
+        // rows.
+        for key in specs.keys.sorted() {
+            let (shape, goldenRows) = try golden("layer3_internals", key)
+            let rows = try #require(actual[key])
+            #expect(rows.count == shape[0],
+                    "\(key): tapped \(rows.count) rows, golden \(shape[0])")
+            let rowElements = goldenRows.count / shape[0]
+            var minCosine = 2.0
+            for row in rows.indices {
+                let actualRow = rows[row]
+                #expect(actualRow.count == rowElements,
+                        "\(key) row \(row): \(actualRow.count) values, golden \(rowElements)")
+                let expected = Array(
+                    goldenRows[(row * rowElements)..<(row + 1) * rowElements])
+                minCosine = min(minCosine, cosine(actualRow, expected))
+            }
+            print("S21 step 6 layer 3 \(key): min cosine \(minCosine)")
+            #expect(minCosine >= 0.995,
+                    "layer 3 \(key) min cosine \(minCosine) < 0.995 (C8)")
+        }
+
+        // idx_block_keys: the single completed block 0 (golden [1, 128]),
+        // read from the cache after the last prefix run.
+        let (blockShape, goldenBlockKeys) = try golden("layer3_internals", "idx_block_keys")
+        #expect(blockShape == [1, indexerHeadDim])
+        let lastBlockKeys = try #require(blockKeysRows.last)
+        #expect(lastBlockKeys.count == indexerHeadDim)
+        let blockCosine = cosine(lastBlockKeys, goldenBlockKeys)
+        print("S21 step 6 layer 3 idx_block_keys: min cosine \(blockCosine)")
+        #expect(blockCosine >= 0.995,
+                "layer 3 idx_block_keys cosine \(blockCosine) < 0.995 (C8)")
+    }
+
+    /// S21 step 6: `H` after the complete layer 3 (attention + MoE inject)
+    /// matches `hidden_p0.json → layer3` for all five tokens of p0 (C8:
+    /// cosine ≥ 0.995 after layer 3). The `.afterLayer(3)` tap blits `H`
+    /// per token, so a single run records all five rows.
+    @Test("the layer-3 hidden state matches the hidden_p0 golden")
+    func layer3HiddenMatchesGolden() async throws {
+        let env = try makeEnvironment()
+        let runner = env.runner
+        let ids = try promptIDs("p0")
+        #expect(ids.count == 5)
+        let logits = try #require(env.device.makeBuffer(
+            length: env.model.config.vocabSize * MemoryLayout<Float16>.size,
+            options: .storageModeShared))
+
+        runner.debugHiddenTap = Qwen4ForwardRunner.HiddenTap(
+            points: [.afterLayer(3)], rows: ids.count)
+        runner.debugStopAfterLayer = 3
+        for (position, id) in ids.enumerated() {
+            try await runner.produce(token: id, position: position, into: logits)
+        }
+        #expect(runner.tappedHiddenCount == ids.count)
+        let tapped = try #require(runner.tappedHidden[.afterLayer(3)])
+        let (shape, goldenRows) = try golden("hidden_p0", "layer3")
+        #expect(shape == [ids.count, runner.hWidth])
+
+        let rowBytes = runner.hWidth * MemoryLayout<Float32>.size
+        var minCosine = 2.0
+        for row in 0..<ids.count {
+            let actual = Self.readFP32(tapped, byteOffset: row * rowBytes,
+                                       count: runner.hWidth)
+            let expected = Array(
+                goldenRows[(row * runner.hWidth)..<(row + 1) * runner.hWidth])
+            minCosine = min(minCosine, cosine(actual, expected))
+        }
+        print("S21 step 6 hidden_p0 layer3 minimum cosine: \(minCosine)")
+        #expect(minCosine >= 0.995,
+                "hidden_p0 layer3 minimum cosine \(minCosine) < 0.995 (C8)")
+    }
 }
