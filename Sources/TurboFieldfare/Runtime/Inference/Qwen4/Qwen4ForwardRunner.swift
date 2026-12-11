@@ -1,14 +1,17 @@
 import Foundation
 import Metal
 
-/// Token-at-a-time decode runner for Qwen4 (S21).
+/// Token-at-a-time decode runner for Qwen4 (S21), with the S22 chunked
+/// prefill.
 ///
 /// Step 2 skeleton: embedding → hyper-connection tile → final GR mixer →
 /// lm_head GEMV. Step 3 added the layer-0 attention GR and Gated DeltaNet;
 /// step 4 the layer-0 MLP GR and MoE block; step 5 the PLE and the layer
 /// loop; step 6 the full-attention layers with the QSA indexer (layers 0–3).
-/// Step 7 runs all `cfg.numLayers`. Prefill v1 is one token per `produce`
-/// call, like Qwen3.6's `produce`; the Qwen4 cache advances in lockstep.
+/// Step 7 runs all `cfg.numLayers`. S22 adds `prefillChunked`: the forward
+/// pass over `T` rows at a time (the linear layers and the MoE on the whole
+/// chunk; the PLE and the attention still run one row at a time until steps
+/// 3–4), in chunks of `min(config.chunkTokens, maxPrefillChunkTokens)`.
 ///
 /// `@unchecked Sendable` like `QwenHybridForwardRunner`: the Metal objects
 /// are thread-safe for encoding and the debug taps are test-only
@@ -53,6 +56,18 @@ final class Qwen4ForwardRunner: LogitProducer,
     /// `maxContext` (`(maxContext − 1 + 1) / compressRatio` blocks).
     let indexerSlices: Int
 
+    /// S22: the largest prefill chunk the work buffers are sized for. The
+    /// Qwen4 runner plans its own spans (map S22 §2): the 256-token cap of
+    /// `PrefillChunkPlanner` exists for the Gemma vision scratch and the
+    /// Qwen3.6 KV ring, neither of which applies here, so the chunk is
+    /// `min(config.chunkTokens, maxPrefillChunkTokens)`.
+    static let maxPrefillChunkTokens = 2048
+
+    /// S22: the chunked-prefill commit state (Qwen3.6 pattern): a prefill
+    /// that wrote KV rows without committing leaves the runner dirty until
+    /// `reset()`.
+    var chunkCommitState = PrefillChunkCommitState()
+
     // Kernels.
     let embedding: EmbedLookupInt4
     let gemv4: DequantInt4GEMV
@@ -83,7 +98,14 @@ final class Qwen4ForwardRunner: LogitProducer,
     /// fail-closed open (map S21).
     let ngramStore: Qwen4NgramStore
 
-    // MARK: - Work buffers (one decode row; prefill v1 is token at a time)
+    // MARK: - Work buffers
+    //
+    // S22: the buffers the chunked prefill writes with `T` rows are sized
+    // `maxPrefillChunkTokens` rows at init (map S22 §5, the adopted option);
+    // decode and prefill share them, with decode on row 0 (offset 0), like
+    // the Qwen3.6 runner. The PLE/attention/indexer work buffers stay one row
+    // until steps 3–4 give them the `T`-row path; the decode-only snapshots
+    // stay one row.
 
     /// Embedding row `e`, FP16 [hiddenSize] (raw dequant, `outScale: 1`).
     let embeddedBuffer: MTLBuffer
@@ -451,26 +473,29 @@ final class Qwen4ForwardRunner: LogitProducer,
         // `Model.load` opened one only for the fail-closed check.
         self.ngramStore = try model.openQwen4NgramStore()
 
+        // S22: the chunked-prefill row count the shared work buffers carry.
+        let chunkRows = Self.maxPrefillChunkTokens
+
         self.embeddedBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hiddenSize,
+            device: context.device, elementCount: hiddenSize * chunkRows,
             element: Float16.self, name: "qwen4Embedded")
         self.hBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hWidth,
+            device: context.device, elementCount: hWidth * chunkRows,
             element: Float32.self, name: "qwen4H")
         self.grNormBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hWidth,
+            device: context.device, elementCount: hWidth * chunkRows,
             element: Float16.self, name: "qwen4GRNorm")
         self.grDownBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hcLowRank + hcCount,
+            device: context.device, elementCount: (hcLowRank + hcCount) * chunkRows,
             element: Float16.self, name: "qwen4GRDown")
         self.grActBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hcLowRank,
+            device: context.device, elementCount: hcLowRank * chunkRows,
             element: Float16.self, name: "qwen4GRAct")
         self.grUpBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hWidth,
+            device: context.device, elementCount: hWidth * chunkRows,
             element: Float16.self, name: "qwen4GRUp")
         self.mixerBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hiddenSize,
+            device: context.device, elementCount: hiddenSize * chunkRows,
             element: Float16.self, name: "qwen4Mixer")
         self.invFreqBuffer = try Self.makeWorkBuffer(
             device: context.device, elementCount: Self.ropePairs,
@@ -486,104 +511,104 @@ final class Qwen4ForwardRunner: LogitProducer,
         invFreqRow.update(from: frequencies, count: frequencies.count)
 
         self.grInjectBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hcCount,
+            device: context.device, elementCount: hcCount * chunkRows,
             element: Float32.self, name: "qwen4GRInject")
         self.grOutputBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hiddenSize,
+            device: context.device, elementCount: hiddenSize * chunkRows,
             element: Float16.self, name: "qwen4GROutput")
         self.qkvBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: qkvChannels,
+            device: context.device, elementCount: qkvChannels * chunkRows,
             element: Float16.self, name: "qwen4QKV")
         self.zBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: valueDim,
+            device: context.device, elementCount: valueDim * chunkRows,
             element: Float16.self, name: "qwen4Z")
         self.dnABuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: valueHeads,
+            device: context.device, elementCount: valueHeads * chunkRows,
             element: Float16.self, name: "qwen4DeltaNetA")
         self.dnBBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: valueHeads,
+            device: context.device, elementCount: valueHeads * chunkRows,
             element: Float16.self, name: "qwen4DeltaNetB")
         self.convOutBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: qkvChannels,
+            device: context.device, elementCount: qkvChannels * chunkRows,
             element: Float16.self, name: "qwen4ConvOut")
         self.dnQBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: keyHeads * keyDim,
+            device: context.device, elementCount: keyHeads * keyDim * chunkRows,
             element: Float16.self, name: "qwen4DeltaNetQ")
         self.dnKBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: keyHeads * keyDim,
+            device: context.device, elementCount: keyHeads * keyDim * chunkRows,
             element: Float16.self, name: "qwen4DeltaNetK")
         self.betaBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: valueHeads,
+            device: context.device, elementCount: valueHeads * chunkRows,
             element: Float32.self, name: "qwen4Beta")
         self.decayBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: valueHeads,
+            device: context.device, elementCount: valueHeads * chunkRows,
             element: Float32.self, name: "qwen4Decay")
         self.coreOutBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: valueDim,
+            device: context.device, elementCount: valueDim * chunkRows,
             element: Float16.self, name: "qwen4CoreOut")
         self.gatedOutBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: valueDim,
+            device: context.device, elementCount: valueDim * chunkRows,
             element: Float16.self, name: "qwen4GatedOut")
         self.layerOutputBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hiddenSize,
+            device: context.device, elementCount: hiddenSize * chunkRows,
             element: Float16.self, name: "qwen4LayerOutput")
 
         // MoE block (step 4).
         let inter = cfg.moeIntermediateSize
         let slots = cfg.topKExperts
         self.mlpNormBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hWidth,
+            device: context.device, elementCount: hWidth * chunkRows,
             element: Float16.self, name: "qwen4MLPGRNorm")
         self.mlpDownBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hcLowRank + hcCount,
+            device: context.device, elementCount: (hcLowRank + hcCount) * chunkRows,
             element: Float16.self, name: "qwen4MLPGRDown")
         self.mlpActBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hcLowRank,
+            device: context.device, elementCount: hcLowRank * chunkRows,
             element: Float16.self, name: "qwen4MLPGRAct")
         self.mlpUpBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hWidth,
+            device: context.device, elementCount: hWidth * chunkRows,
             element: Float16.self, name: "qwen4MLPGRUp")
         self.mlpOutputBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hiddenSize,
+            device: context.device, elementCount: hiddenSize * chunkRows,
             element: Float16.self, name: "qwen4MLPGROutput")
         self.mlpInjectBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hcCount,
+            device: context.device, elementCount: hcCount * chunkRows,
             element: Float32.self, name: "qwen4MLPGRInject")
         self.routerLogitsBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: cfg.numExperts,
+            device: context.device, elementCount: cfg.numExperts * chunkRows,
             element: Float32.self, name: "qwen4RouterLogits")
         self.routerTopIdsBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: slots,
+            device: context.device, elementCount: slots * chunkRows,
             element: UInt32.self, name: "qwen4RouterTopIds")
         self.routerTopWeightsBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: slots,
+            device: context.device, elementCount: slots * chunkRows,
             element: Float32.self, name: "qwen4RouterTopWeights")
         self.expertActsBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: slots * inter,
+            device: context.device, elementCount: slots * inter * chunkRows,
             element: Float16.self, name: "qwen4ExpertActs")
         self.routedOutBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: slots * hiddenSize,
+            device: context.device, elementCount: slots * hiddenSize * chunkRows,
             element: Float16.self, name: "qwen4RoutedOut")
         self.sharedActsBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: inter,
+            device: context.device, elementCount: inter * chunkRows,
             element: Float16.self, name: "qwen4SharedActs")
         self.sharedOutBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hiddenSize,
+            device: context.device, elementCount: hiddenSize * chunkRows,
             element: Float16.self, name: "qwen4SharedOut")
         self.sharedGateBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: 1,
+            device: context.device, elementCount: chunkRows,
             element: Float16.self, name: "qwen4SharedGate")
         self.routedSumBuffer = try Self.makeWorkBuffer(
             device: context.device, elementCount: hiddenSize,
             element: Float16.self, name: "qwen4RoutedSum")
         self.moeOutBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hiddenSize,
+            device: context.device, elementCount: hiddenSize * chunkRows,
             element: Float16.self, name: "qwen4MoEOut")
         self.zeroHiddenBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hiddenSize,
+            device: context.device, elementCount: hiddenSize * chunkRows,
             element: Float16.self, name: "qwen4ZeroHidden")
         self.zeroScalarBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: 1,
+            device: context.device, elementCount: chunkRows,
             element: Float16.self, name: "qwen4ZeroScalar")
         memset(zeroHiddenBuffer.contents(), 0, zeroHiddenBuffer.length)
         memset(zeroScalarBuffer.contents(), 0, zeroScalarBuffer.length)
@@ -594,9 +619,10 @@ final class Qwen4ForwardRunner: LogitProducer,
             device: context.device, queue: context.queue, model: model,
             hidden: hiddenSize, inter: inter, layers: cfg.numLayers)
 
-        // PLE block (step 5).
+        // PLE block (step 5). `pleNgramBuffer` carries the chunk's `T` rows
+        // (S22): the chunked prefill fetches all of them in one read.
         self.pleNgramBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hiddenSize,
+            device: context.device, elementCount: hiddenSize * chunkRows,
             element: Float16.self, name: "qwen4PLENgram")
         self.pleKeyRawBuffer = try Self.makeWorkBuffer(
             device: context.device, elementCount: hWidth,
@@ -635,8 +661,11 @@ final class Qwen4ForwardRunner: LogitProducer,
         let headDim = Qwen4Attention.headDim
         let queryRowDim = queryHeads * headDim
         let kvRowDim = kvHeads * headDim
+        // S22: one position per chunk row; the per-row attention of the
+        // chunked prefill reads its own slot (no CPU write race between
+        // rows), decode keeps slot 0.
         self.positionsBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: 1,
+            device: context.device, elementCount: chunkRows,
             element: UInt32.self, name: "qwen4Positions")
         self.attnQGBuffer = try Self.makeWorkBuffer(
             device: context.device, elementCount: queryHeads * 2 * headDim,
@@ -799,6 +828,7 @@ final class Qwen4ForwardRunner: LogitProducer,
 
     public func reset() {
         cache.reset()
+        chunkCommitState.reset()
         tappedHidden = [:]
         tappedHiddenCount = 0
         tappedInternals = [:]
@@ -957,7 +987,6 @@ final class Qwen4ForwardRunner: LogitProducer,
                         token: Int32, layer: Int) throws {
         precondition(layer == qwen4.pleLayer,
                      "the PLE block only exists on layer \(qwen4.pleLayer)")
-        let epsilon = Float(qwen4.rmsNormEps)
 
         // Test-only `H_in`: `H` entering the PLE (the previous layer's output).
         if layer == debugInternalsLayer,
@@ -977,66 +1006,8 @@ final class Qwen4ForwardRunner: LogitProducer,
         try ngramStore.fetch(rows: [rows.map { UInt64(truncatingIfNeeded: $0) }],
                              into: pleNgramBuffer)
 
-        // 2. k = RMSNormG(W_key · e; norm_key); v = W_value · e.
-        let keyProj = try model.qwen4PLEKeyProj(layer: layer)
-        gemv4.encode(
-            commandBuffer: commandBuffer,
-            weights: keyProj.buffer, weightsOffset: Int(keyProj.offset),
-            scales: keyProj.buffer, scalesOffset: Int(keyProj.scaleOffset),
-            biases: keyProj.buffer, biasesOffset: Int(keyProj.biasOffset),
-            x: pleNgramBuffer, y: pleKeyRawBuffer,
-            m: UInt32(hWidth), n: UInt32(hiddenSize))
-        let normKey = try model.qwen4PLENormKey(layer: layer)
-        ple.encodeRmsnormF16(
-            commandBuffer: commandBuffer,
-            x: pleKeyRawBuffer, weight: normKey.buffer,
-            weightOffset: Int(normKey.offset), out: pleKeyBuffer,
-            sliceDim: UInt32(hiddenSize), hcCount: hcCount,
-            tokens: 1, eps: epsilon)
-        let valueProj = try model.qwen4PLEValueProj(layer: layer)
-        gemv4.encode(
-            commandBuffer: commandBuffer,
-            weights: valueProj.buffer, weightsOffset: Int(valueProj.offset),
-            scales: valueProj.buffer, scalesOffset: Int(valueProj.scaleOffset),
-            biases: valueProj.buffer, biasesOffset: Int(valueProj.biasOffset),
-            x: pleNgramBuffer, y: pleValueBuffer,
-            m: UInt32(hiddenSize), n: UInt32(hiddenSize))
-
-        // 3. q = RMSNormG(H; norm_query) (S13 kernel via the PLE wrapper).
-        let normQuery = try model.qwen4PLENormQuery(layer: layer)
-        ple.encodeQueryNorm(
-            commandBuffer: commandBuffer,
-            H: hBuffer, weight: normQuery.buffer,
-            weightOffset: Int(normQuery.offset), out: pleQueryBuffer,
-            sliceDim: UInt32(hiddenSize), hcCount: hcCount,
-            tokens: 1, eps: epsilon)
-
-        // 4. s, G = gate(k, q, v): signed-sqrt per-slice scores, gated value.
-        ple.encodeGate(
-            commandBuffer: commandBuffer,
-            k: pleKeyBuffer, q: pleQueryBuffer, v: pleValueBuffer,
-            s: pleScoreBuffer, G: pleGBuffer,
-            sliceDim: UInt32(hiddenSize), hcCount: hcCount, tokens: 1)
-
-        // 5. N = RMSNormG(G; norm_conv).
-        let normConv = try model.qwen4PLENormConv(layer: layer)
-        ple.encodeRmsnormF16(
-            commandBuffer: commandBuffer,
-            x: pleGBuffer, weight: normConv.buffer,
-            weightOffset: Int(normConv.offset), out: pleNBuffer,
-            sliceDim: UInt32(hiddenSize), hcCount: hcCount,
-            tokens: 1, eps: epsilon)
-
-        // 6. H += G + silu(C), C the dilated causal conv of N; the FP32 9-tap
-        //    conv state lives in the cache (zero at the sequence start).
-        let conv = try model.qwen4PLEConv1D(layer: layer)
-        ple.encodeConvAdd(
-            commandBuffer: commandBuffer,
-            N: pleNBuffer, G: pleGBuffer,
-            w: conv.buffer, wOffset: Int(conv.offset),
-            H: hBuffer, C: pleConvOutBuffer,
-            state: cache.pleConvStateBuffer, stateOffset: 0,
-            channels: UInt32(hWidth), tokens: 1)
+        try encodePLERow(commandBuffer: commandBuffer, layer: layer,
+                         hOffset: 0, ngramOffset: 0)
 
         // Test-only `H_after_ple`: `H` right after the PLE residual, before
         // the GR attention inject updates it.
@@ -1065,6 +1036,110 @@ final class Qwen4ForwardRunner: LogitProducer,
         ])
     }
 
+    /// The PLE encodes of one row (steps 2–6 of `runPLE`), at `hOffset` in
+    /// `H` and `ngramOffset` in `pleNgramBuffer`. S22: the chunked prefill
+    /// fetches the chunk's n-gram rows in one read (`runPLEChunk`) and calls
+    /// this per row; decode calls it once at offset 0.
+    private func encodePLERow(commandBuffer: MTLCommandBuffer,
+                              layer: Int,
+                              hOffset: Int,
+                              ngramOffset: Int) throws {
+        let epsilon = Float(qwen4.rmsNormEps)
+
+        // 2. k = RMSNormG(W_key · e; norm_key); v = W_value · e.
+        let keyProj = try model.qwen4PLEKeyProj(layer: layer)
+        gemv4.encode(
+            commandBuffer: commandBuffer,
+            weights: keyProj.buffer, weightsOffset: Int(keyProj.offset),
+            scales: keyProj.buffer, scalesOffset: Int(keyProj.scaleOffset),
+            biases: keyProj.buffer, biasesOffset: Int(keyProj.biasOffset),
+            x: pleNgramBuffer, xOffset: ngramOffset, y: pleKeyRawBuffer,
+            m: UInt32(hWidth), n: UInt32(hiddenSize))
+        let normKey = try model.qwen4PLENormKey(layer: layer)
+        ple.encodeRmsnormF16(
+            commandBuffer: commandBuffer,
+            x: pleKeyRawBuffer, weight: normKey.buffer,
+            weightOffset: Int(normKey.offset), out: pleKeyBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount,
+            tokens: 1, eps: epsilon)
+        let valueProj = try model.qwen4PLEValueProj(layer: layer)
+        gemv4.encode(
+            commandBuffer: commandBuffer,
+            weights: valueProj.buffer, weightsOffset: Int(valueProj.offset),
+            scales: valueProj.buffer, scalesOffset: Int(valueProj.scaleOffset),
+            biases: valueProj.buffer, biasesOffset: Int(valueProj.biasOffset),
+            x: pleNgramBuffer, xOffset: ngramOffset, y: pleValueBuffer,
+            m: UInt32(hiddenSize), n: UInt32(hiddenSize))
+
+        // 3. q = RMSNormG(H; norm_query) (S13 kernel via the PLE wrapper).
+        let normQuery = try model.qwen4PLENormQuery(layer: layer)
+        ple.encodeQueryNorm(
+            commandBuffer: commandBuffer,
+            H: hBuffer, HOffset: hOffset, weight: normQuery.buffer,
+            weightOffset: Int(normQuery.offset), out: pleQueryBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount,
+            tokens: 1, eps: epsilon)
+
+        // 4. s, G = gate(k, q, v): signed-sqrt per-slice scores, gated value.
+        ple.encodeGate(
+            commandBuffer: commandBuffer,
+            k: pleKeyBuffer, q: pleQueryBuffer, v: pleValueBuffer,
+            s: pleScoreBuffer, G: pleGBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount, tokens: 1)
+
+        // 5. N = RMSNormG(G; norm_conv).
+        let normConv = try model.qwen4PLENormConv(layer: layer)
+        ple.encodeRmsnormF16(
+            commandBuffer: commandBuffer,
+            x: pleGBuffer, weight: normConv.buffer,
+            weightOffset: Int(normConv.offset), out: pleNBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount,
+            tokens: 1, eps: epsilon)
+
+        // 6. H += G + silu(C), C the dilated causal conv of N; the FP32 9-tap
+        //    conv state lives in the cache (zero at the sequence start).
+        let conv = try model.qwen4PLEConv1D(layer: layer)
+        ple.encodeConvAdd(
+            commandBuffer: commandBuffer,
+            N: pleNBuffer, G: pleGBuffer,
+            w: conv.buffer, wOffset: Int(conv.offset),
+            H: hBuffer, HOffset: hOffset, C: pleConvOutBuffer,
+            state: cache.pleConvStateBuffer, stateOffset: 0,
+            channels: UInt32(hWidth), tokens: 1)
+    }
+
+    /// S22 (step 2, hybrid): the PLE block of the chunked prefill. The
+    /// chunk's n-gram rows are collected in token order — the history
+    /// advances per token, exactly as `produce` does at the end of each
+    /// call — and fetched in ONE read into the `T`-row `pleNgramBuffer`
+    /// (the store supports `T` tokens; a per-row fetch would race the GPU
+    /// reads of the previous row). Each row then runs the decode encodes at
+    /// its own `H`/`e` offset; the conv state carries across rows and
+    /// chunks through the cache, as in decode. Step 3 replaces this hybrid
+    /// with the full `T`-row PLE (conv on `T` with the state).
+    private func runPLEChunk(commandBuffer: MTLCommandBuffer,
+                             layer: Int, rows: Int,
+                             tokens: ArraySlice<Int32>, tokenOffset: Int) throws {
+        precondition(layer == qwen4.pleLayer,
+                     "the PLE block only exists on layer \(qwen4.pleLayer)")
+        var pleRows: [[UInt64]] = []
+        pleRows.reserveCapacity(rows)
+        for t in 0..<rows {
+            let token = Int(tokens[tokens.startIndex + tokenOffset + t])
+            pleRows.append(cache.ngramRows(for: token)
+                .map { UInt64(truncatingIfNeeded: $0) })
+            cache.advanceNgramHistory(with: token)
+        }
+        try ngramStore.fetch(rows: pleRows, into: pleNgramBuffer)
+        let pleRowBytes = hiddenSize * MemoryLayout<Float16>.size
+        let hRowBytes = hWidth * MemoryLayout<Float32>.size
+        for t in 0..<rows {
+            try encodePLERow(commandBuffer: commandBuffer, layer: layer,
+                             hOffset: t * hRowBytes,
+                             ngramOffset: t * pleRowBytes)
+        }
+    }
+
     // MARK: - Attention GR (steps 3, 6)
 
     /// The attention GR of `layer` (3.5): RMSNormG over `H`, W_down, gated
@@ -1073,14 +1148,14 @@ final class Qwen4ForwardRunner: LogitProducer,
     /// buffers are the ones the final mixer uses (only one GR runs at a
     /// time). Records the `gr_attn_*` golden keys when `layer` is tapped.
     private func runAttentionGR(commandBuffer: MTLCommandBuffer,
-                                layer: Int) throws {
+                                layer: Int, hOffset: Int = 0) throws {
         let epsilon = Float(qwen4.rmsNormEps)
         let attnNorm = try model.qwen4AttnHCNorm(layer: layer)
         let attnDown = try model.qwen4AttnInputMixDown(layer: layer)
         let attnUp = try model.qwen4AttnInputMixUp(layer: layer)
         hc.encodeNorm(
             commandBuffer: commandBuffer,
-            H: hBuffer,
+            H: hBuffer, HOffset: hOffset,
             weight: attnNorm.buffer, weightOffset: Int(attnNorm.offset),
             out: grNormBuffer,
             sliceDim: UInt32(hiddenSize), hcCount: hcCount,
@@ -1300,7 +1375,9 @@ final class Qwen4ForwardRunner: LogitProducer,
     /// `inj ⊙ y` to `H` in place. The MLP GR and MoE are separate
     /// (step 4). `layer` must satisfy `fullAttentionLayerMask[layer] != 0`.
     private func runAttentionLayer(commandBuffer: MTLCommandBuffer,
-                                   layer: Int, position: Int) throws {
+                                   layer: Int, position: Int,
+                                   hOffset: Int = 0,
+                                   positionsOffset: Int = 0) throws {
         precondition(cfg.fullAttentionLayerMask[layer] != 0,
                      "layer \(layer) is a linear layer")
         guard let kvSlot = cache.attentionSlot[layer],
@@ -1316,11 +1393,16 @@ final class Qwen4ForwardRunner: LogitProducer,
         let queryRowDim = queryHeads * headDim
         let kvRowDim = kvHeads * headDim
 
-        try runAttentionGR(commandBuffer: commandBuffer, layer: layer)
+        try runAttentionGR(commandBuffer: commandBuffer, layer: layer,
+                           hOffset: hOffset)
 
         // The absolute position every kernel reads (shared memory, CPU).
+        // S22: the chunked prefill runs one row at a time on the `T`-row
+        // `H`; each row writes and reads its own position slot, so the CPU
+        // write never races the GPU reads of the previous row.
         positionsBuffer.contents()
-            .assumingMemoryBound(to: UInt32.self)[0] = UInt32(position)
+            .assumingMemoryBound(to: UInt32.self)[positionsOffset
+                / MemoryLayout<UInt32>.size] = UInt32(position)
 
         // q/k/v projections of the GR output `x` (3.5; Qwen4 has no input
         // norm outside the GR).
@@ -1389,11 +1471,13 @@ final class Qwen4ForwardRunner: LogitProducer,
         rope.encodePrecise(
             commandBuffer: commandBuffer,
             x: attnQNormedBuffer, positions: positionsBuffer,
+            positionsOffset: positionsOffset,
             invFreq: invFreqBuffer,
             headDim: UInt32(headDim), numHeads: queryHeads, rows: 1)
         rope.encodePrecise(
             commandBuffer: commandBuffer,
             x: attnKNormedBuffer, positions: positionsBuffer,
+            positionsOffset: positionsOffset,
             invFreq: invFreqBuffer,
             headDim: UInt32(headDim), numHeads: kvHeads, rows: 1)
 
@@ -1425,6 +1509,7 @@ final class Qwen4ForwardRunner: LogitProducer,
         indexer.encodePrepare(
             commandBuffer: commandBuffer,
             u: idxUBuffer, positions: positionsBuffer,
+            positionsOffset: positionsOffset,
             invFreq: invFreqBuffer,
             qWeight: qNormWeights, qWeightOffset: 0,
             kWeight: kNormWeights, kWeightOffset: 0,
@@ -1436,7 +1521,7 @@ final class Qwen4ForwardRunner: LogitProducer,
             commandBuffer: commandBuffer,
             qIdx: idxQBuffer,
             blockKeys: cache.blockKeyBuffers[kvSlot],
-            positions: positionsBuffer,
+            positions: positionsBuffer, positionsOffset: positionsOffset,
             candScore: idxCandScoreBuffer, candId: idxCandIdBuffer,
             candCount: idxCandCountBuffer,
             queries: 1, numSlices: indexerSlices,
@@ -1445,6 +1530,7 @@ final class Qwen4ForwardRunner: LogitProducer,
             commandBuffer: commandBuffer,
             candScore: idxCandScoreBuffer, candId: idxCandIdBuffer,
             candCount: idxCandCountBuffer, positions: positionsBuffer,
+            positionsOffset: positionsOffset,
             blockIds: idxBlockIdsBuffer, dense: idxDenseBuffer,
             queries: 1, numSlices: indexerSlices)
 
@@ -1480,7 +1566,8 @@ final class Qwen4ForwardRunner: LogitProducer,
             q: attnQNormedBuffer,
             kvK: cache.kBuffers[kvSlot], kvV: cache.vBuffers[kvSlot],
             out: attnOutBuffer,
-            positions: positionsBuffer, dense: idxDenseBuffer,
+            positions: positionsBuffer, positionsOffset: positionsOffset,
+            dense: idxDenseBuffer,
             blockIds: idxBlockIdsBuffer, queryTokens: 1)
 
         // Output gate `attn · sigmoid(gate)` (3.5) and the o projection.
@@ -1500,7 +1587,7 @@ final class Qwen4ForwardRunner: LogitProducer,
         // Hyper-connection inject: H += inj ⊙ y (3.5), in place.
         hc.encodeInject(
             commandBuffer: commandBuffer,
-            H: hBuffer,
+            H: hBuffer, HOffset: hOffset,
             inj: grInjectBuffer,
             y: layerOutputBuffer,
             sliceDim: UInt32(hiddenSize), hcCount: hcCount, tokens: 1)
@@ -1727,6 +1814,722 @@ final class Qwen4ForwardRunner: LogitProducer,
             "moe_out": moeOutBuffer,
             "H_out": hBuffer,
         ])
+    }
+
+    // MARK: - Chunked prefill (S22)
+
+    /// S22: the chunked prefill entry (the `ChunkedPrefillRunner` shape of
+    /// Qwen3.6; the conformance declaration lands with step 6). Runs the
+    /// forward pass over `T` rows at a time in chunks of
+    /// `min(config.chunkTokens, maxPrefillChunkTokens)`: the embedding of
+    /// the chunk's tokens, then, per layer, the PLE (one n-gram read for the
+    /// whole chunk), the linear (Gated DeltaNet) mixer or the full-attention
+    /// mixer (one row at a time until step 4), each followed by the MoE
+    /// block on the `T` rows, then the final GR mixer and the lm_head of the
+    /// last row. The work buffers carry `maxPrefillChunkTokens` rows; decode
+    /// keeps using row 0. The result seed is always `.logitsWritten`
+    /// (Qwen never fuses greedy into prefill), whatever `outputMode` asks.
+    func prefillChunked(tokens: ArraySlice<Int32>,
+                        startPosition: Int,
+                        outputMode: PrefillOutputMode,
+                        config: PrefillRuntimeConfig,
+                        into logits: MTLBuffer,
+                        onProgress: (Int) -> Void) async throws -> PrefillResult {
+        try chunkCommitState.requireClean(operation: "chunked prefill")
+        guard config.mode == .chunked else {
+            throw PrefillError.chunkedUnsupported(
+                "Qwen4 chunked prefill requires a chunked PrefillRuntimeConfig")
+        }
+        guard startPosition >= 0 else {
+            throw PrefillError.prefillCursorMismatch(
+                "Qwen4 chunked prefill at negative startPosition \(startPosition)")
+        }
+        guard cache.position == startPosition else {
+            throw PrefillError.prefillCursorMismatch(
+                "Qwen4 chunked prefill at \(startPosition) but the cache is at \(cache.position)")
+        }
+        guard tokens.count <= maxContext - startPosition else {
+            throw ModelError.contextExceedsModel(
+                requested: startPosition + tokens.count, maximum: maxContext)
+        }
+        if tokens.isEmpty {
+            return PrefillResult(newPosition: startPosition, seed: .logitsWritten)
+        }
+        precondition(tokens.allSatisfy { $0 >= 0 },
+                     "token ids are non-negative")
+        precondition(logits.length >= vocabSize * MemoryLayout<Float16>.size,
+                     "logits buffer holds \(logits.length) bytes, need \(vocabSize * MemoryLayout<Float16>.size)")
+
+        chunkCommitState.markDirty(startPosition: startPosition, tokenCount: tokens.count)
+        // The Qwen4 runner plans its own spans (map S22 §2): the planner's
+        // 256-token cap belongs to the Gemma vision scratch and the Qwen3.6
+        // KV ring, neither of which applies to Qwen4.
+        let chunk = max(1, min(config.chunkTokens, Self.maxPrefillChunkTokens))
+        let spans = Self.prefillSpans(tokenCount: tokens.count,
+                                      startPosition: startPosition,
+                                      chunkTokens: chunk)
+        try await PrefillSpanIteration.forEachSpan(spans) { index, span in
+            try await runPrefillChunk(tokens, span: span,
+                                      writeFinalHead: index == spans.count - 1,
+                                      into: logits)
+            onProgress(span.completedCount)
+        }
+        chunkCommitState.markCommitted()
+        return PrefillResult(newPosition: startPosition + tokens.count,
+                             seed: .logitsWritten)
+    }
+
+    /// The chunk spans of a Qwen4 prefill (map S22 §2): like
+    /// `PrefillChunkPlanner.spans` but at the runner's own chunk size.
+    private static func prefillSpans(tokenCount: Int,
+                                     startPosition: Int,
+                                     chunkTokens: Int) -> [PrefillChunkSpan] {
+        precondition(tokenCount >= 0, "prefill tokenCount must be non-negative")
+        precondition(startPosition >= 0, "prefill startPosition must be non-negative")
+        precondition(chunkTokens >= 1, "prefill chunkTokens must be positive")
+        guard tokenCount > 0 else { return [] }
+        var spans: [PrefillChunkSpan] = []
+        spans.reserveCapacity((tokenCount + chunkTokens - 1) / chunkTokens)
+        var offset = 0
+        while offset < tokenCount {
+            let count = min(chunkTokens, tokenCount - offset)
+            let completed = offset + count
+            spans.append(PrefillChunkSpan(tokenOffset: offset,
+                                          tokenCount: count,
+                                          startPosition: startPosition + offset,
+                                          completedCount: completed))
+            offset = completed
+        }
+        return spans
+    }
+
+    /// Runs one chunk: the embedding of the chunk's `T` tokens into the
+    /// first `T` rows of `embeddedBuffer`, the hyper-connection tile, then
+    /// the layer loop (PLE, linear or attention mixer, MoE), the final GR
+    /// mixer over the rows, and the lm_head of the last row into `logits`
+    /// when `writeFinalHead`. The MoE block closes and reopens the command
+    /// buffer around its CPU wait, like the Qwen3.6 prefill.
+    private func runPrefillChunk(_ tokens: ArraySlice<Int32>,
+                                 span: PrefillChunkSpan,
+                                 writeFinalHead: Bool,
+                                 into logits: MTLBuffer) async throws {
+        let rows = span.tokenCount
+        var commandBuffer = try makeCommandBuffer()
+        let rowBytes = hiddenSize * MemoryLayout<Float16>.size
+        let hRowBytes = hWidth * MemoryLayout<Float32>.size
+
+        // Embedding: 4-bit affine lookup of each row (3.5), no post-embedding
+        // scale (`outScale: 1`), into the first `rows` rows.
+        let emb = model.qwen4Embedding
+        for t in 0..<rows {
+            embedding.encode(
+                commandBuffer: commandBuffer,
+                table: emb.buffer, tableOffset: Int(emb.offset),
+                scales: emb.buffer, scalesOffset: Int(emb.scaleOffset),
+                biases: emb.buffer, biasesOffset: Int(emb.biasOffset),
+                out: embeddedBuffer, outOffset: t * rowBytes,
+                tokenId: UInt32(tokens[tokens.startIndex + span.tokenOffset + t]),
+                d: UInt32(hiddenSize), outScale: 1.0)
+        }
+
+        // Hyper-connection tile: the chunk's `e` rows replicated over the
+        // `hcCount` slices into the FP32 stream `H` (D5).
+        hc.encodeTile(
+            commandBuffer: commandBuffer,
+            e: embeddedBuffer, H: hBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount, tokens: rows)
+
+        // Layer loop (3.5): the PLE on `qwen4.pleLayer`, the linear
+        // (Gated DeltaNet) mixer or the full-attention mixer, each followed
+        // by the MoE block. Steps 3–4 replace the PLE and the attention
+        // hybrids with the full `T`-row paths.
+        for layer in 0..<implementedLayerCount {
+            if layer == qwen4.pleLayer {
+                try runPLEChunk(commandBuffer: commandBuffer, layer: layer,
+                                rows: rows, tokens: tokens,
+                                tokenOffset: span.tokenOffset)
+            }
+            if cfg.fullAttentionLayerMask[layer] != 0 {
+                // Hybrid (step 2): the attention runs one row at a time on
+                // the chunk's `H` rows (step 4 brings the `T`-query path).
+                for t in 0..<rows {
+                    try runAttentionLayer(
+                        commandBuffer: commandBuffer, layer: layer,
+                        position: span.startPosition + t,
+                        hOffset: t * hRowBytes,
+                        positionsOffset: t * MemoryLayout<UInt32>.size)
+                }
+            } else {
+                try runLinearLayerMixerPrefill(commandBuffer: commandBuffer,
+                                               layer: layer, rows: rows)
+            }
+            try await runLayerMoEPrefill(commandBuffer: &commandBuffer,
+                                         layer: layer, rows: rows)
+        }
+
+        // Final GR mixer (3.5) over the chunk's rows: RMSNormG → W_down →
+        // gated act (mixer variant: `a` only, no inject) → W_up → slice
+        // average.
+        let mixerNorm = model.qwen4MixerHCNorm
+        let mixerDown = model.qwen4MixerInputMixDown
+        let mixerUp = model.qwen4MixerInputMixUp
+        let normRowBytes = hWidth * MemoryLayout<Float16>.size
+        let downRowBytes = (hcLowRank + hcCount) * MemoryLayout<Float16>.size
+        let actRowBytes = hcLowRank * MemoryLayout<Float16>.size
+        hc.encodeNorm(
+            commandBuffer: commandBuffer,
+            H: hBuffer,
+            weight: mixerNorm.buffer, weightOffset: Int(mixerNorm.offset),
+            out: grNormBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount,
+            tokens: rows, eps: Float(qwen4.rmsNormEps))
+        for t in 0..<rows {
+            gemv4.encode(
+                commandBuffer: commandBuffer,
+                weights: mixerDown.buffer, weightsOffset: Int(mixerDown.offset),
+                scales: mixerDown.buffer, scalesOffset: Int(mixerDown.scaleOffset),
+                biases: mixerDown.buffer, biasesOffset: Int(mixerDown.biasOffset),
+                x: grNormBuffer, xOffset: t * normRowBytes,
+                y: grDownBuffer, yOffset: t * downRowBytes,
+                m: UInt32(hcLowRank), n: UInt32(hWidth))
+        }
+        hc.encodeAct(
+            commandBuffer: commandBuffer,
+            d: grDownBuffer, a: grActBuffer,
+            // The buffer row stride is `hcLowRank + hcCount` (the GR variant
+            // writes the full row); the mixer reads the first `hcLowRank`
+            // elements of each row, so `dLen` must be the stride, not the
+            // low rank (decode reads row 0 only, where they coincide).
+            dLen: UInt32(hcLowRank + hcCount), lowRank: UInt32(hcLowRank),
+            hcCount: hcCount, tokens: rows, mixer: true)
+        for t in 0..<rows {
+            gemv4.encode(
+                commandBuffer: commandBuffer,
+                weights: mixerUp.buffer, weightsOffset: Int(mixerUp.offset),
+                scales: mixerUp.buffer, scalesOffset: Int(mixerUp.scaleOffset),
+                biases: mixerUp.buffer, biasesOffset: Int(mixerUp.biasOffset),
+                x: grActBuffer, xOffset: t * actRowBytes,
+                y: grUpBuffer, yOffset: t * normRowBytes,
+                m: UInt32(hWidth), n: UInt32(hcLowRank))
+        }
+        hc.encodeMix(
+            commandBuffer: commandBuffer,
+            g: grUpBuffer, n: grNormBuffer, x: mixerBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount, tokens: rows)
+
+        // lm_head on the last row only, in the final span (as in `produce`
+        // and the Qwen3.6 prefill): FP16 logits into the caller's buffer, no
+        // final norm and no softcap (3.5).
+        if writeFinalHead {
+            let head = model.qwen4LMHead
+            gemv4.encode(
+                commandBuffer: commandBuffer,
+                weights: head.buffer, weightsOffset: Int(head.offset),
+                scales: head.buffer, scalesOffset: Int(head.scaleOffset),
+                biases: head.buffer, biasesOffset: Int(head.biasOffset),
+                x: mixerBuffer, xOffset: (rows - 1) * rowBytes, y: logits,
+                m: UInt32(vocabSize), n: UInt32(hiddenSize))
+        }
+
+        commandBuffer.commit()
+        await commandBuffer.completed()
+        cache.advance(by: rows)
+    }
+
+    /// The attention GR of `layer` over the chunk's `rows` (3.5): the same
+    /// kernels as the decode GR with `tokens: rows`. The 4-bit projections
+    /// run one GEMV per row — bit-identical to the decode path; the MPP GEMM
+    /// of the Qwen3.6 prefill would open the GEMM-vs-GEMV gap the S22 test
+    /// forbids (Qwen3.6 S20 needed an approved 0.997 deviation for it), so
+    /// S29 may revisit it with a measured tolerance.
+    private func runAttentionGRPrefill(commandBuffer: MTLCommandBuffer,
+                                       layer: Int, rows: Int) throws {
+        let epsilon = Float(qwen4.rmsNormEps)
+        let attnNorm = try model.qwen4AttnHCNorm(layer: layer)
+        let attnDown = try model.qwen4AttnInputMixDown(layer: layer)
+        let attnUp = try model.qwen4AttnInputMixUp(layer: layer)
+        hc.encodeNorm(
+            commandBuffer: commandBuffer,
+            H: hBuffer,
+            weight: attnNorm.buffer, weightOffset: Int(attnNorm.offset),
+            out: grNormBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount,
+            tokens: rows, eps: epsilon)
+        let normRowBytes = hWidth * MemoryLayout<Float16>.size
+        let downRowBytes = (hcLowRank + hcCount) * MemoryLayout<Float16>.size
+        let actRowBytes = hcLowRank * MemoryLayout<Float16>.size
+        for t in 0..<rows {
+            gemv4.encode(
+                commandBuffer: commandBuffer,
+                weights: attnDown.buffer, weightsOffset: Int(attnDown.offset),
+                scales: attnDown.buffer, scalesOffset: Int(attnDown.scaleOffset),
+                biases: attnDown.buffer, biasesOffset: Int(attnDown.biasOffset),
+                x: grNormBuffer, xOffset: t * normRowBytes,
+                y: grDownBuffer, yOffset: t * downRowBytes,
+                m: UInt32(hcLowRank + hcCount), n: UInt32(hWidth))
+        }
+        hc.encodeAct(
+            commandBuffer: commandBuffer,
+            d: grDownBuffer, a: grActBuffer,
+            inj: grInjectBuffer,
+            dLen: UInt32(hcLowRank + hcCount), lowRank: UInt32(hcLowRank),
+            hcCount: hcCount, tokens: rows, mixer: false)
+        for t in 0..<rows {
+            gemv4.encode(
+                commandBuffer: commandBuffer,
+                weights: attnUp.buffer, weightsOffset: Int(attnUp.offset),
+                scales: attnUp.buffer, scalesOffset: Int(attnUp.scaleOffset),
+                biases: attnUp.buffer, biasesOffset: Int(attnUp.biasOffset),
+                x: grActBuffer, xOffset: t * actRowBytes,
+                y: grUpBuffer, yOffset: t * normRowBytes,
+                m: UInt32(hWidth), n: UInt32(hcLowRank))
+        }
+        hc.encodeMix(
+            commandBuffer: commandBuffer,
+            g: grUpBuffer, n: grNormBuffer, x: grOutputBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount, tokens: rows)
+    }
+
+    /// One linear (Gated DeltaNet) layer's mixer over the chunk's `rows`
+    /// (3.5): the decode path with `tokens: rows`/`rows:` and row offsets.
+    /// The 4-bit projections run one GEMV per row (see
+    /// `runAttentionGRPrefill`); the conv and the scan carry their FP32
+    /// states across the chunk's rows inside the cache, exactly as across
+    /// the decode calls.
+    private func runLinearLayerMixerPrefill(commandBuffer: MTLCommandBuffer,
+                                            layer: Int, rows: Int) throws {
+        precondition(cfg.fullAttentionLayerMask[layer] == 0,
+                     "layer \(layer) is a full-attention layer")
+        let epsilon = Float(qwen4.rmsNormEps)
+        let qkBytes = keyHeads * keyDim * MemoryLayout<Float16>.size
+        let xRowBytes = hiddenSize * MemoryLayout<Float16>.size
+        let qkvRowBytes = qkvChannels * MemoryLayout<Float16>.size
+        let zRowBytes = valueDim * MemoryLayout<Float16>.size
+        let abRowBytes = valueHeads * MemoryLayout<Float16>.size
+        let coreRowBytes = valueDim * MemoryLayout<Float16>.size
+        let outRowBytes = hiddenSize * MemoryLayout<Float16>.size
+
+        try runAttentionGRPrefill(commandBuffer: commandBuffer, layer: layer, rows: rows)
+
+        // Gated DeltaNet (3.5): the GR output `x` feeds the 4-bit qkv/z/a/b
+        // projections (one GEMV per row), the causal conv + SiLU with the
+        // FP32 3-tap state in the cache, the per-head L2 on q/k, the
+        // 1/sqrt(keyDim) scale on q, the beta/decay gates, the in-place FP32
+        // state scan over the rows, the gated per-head RMSNorm with
+        // sigmoid(z), and the out projection.
+        let inProjQKV = try model.qwen4InProjQKV(layer: layer)
+        for t in 0..<rows {
+            gemv4.encode(
+                commandBuffer: commandBuffer,
+                weights: inProjQKV.buffer, weightsOffset: Int(inProjQKV.offset),
+                scales: inProjQKV.buffer, scalesOffset: Int(inProjQKV.scaleOffset),
+                biases: inProjQKV.buffer, biasesOffset: Int(inProjQKV.biasOffset),
+                x: grOutputBuffer, xOffset: t * xRowBytes,
+                y: qkvBuffer, yOffset: t * qkvRowBytes,
+                m: UInt32(qkvChannels), n: UInt32(hiddenSize))
+        }
+        let inProjZ = try model.qwen4InProjZ(layer: layer)
+        for t in 0..<rows {
+            gemv4.encode(
+                commandBuffer: commandBuffer,
+                weights: inProjZ.buffer, weightsOffset: Int(inProjZ.offset),
+                scales: inProjZ.buffer, scalesOffset: Int(inProjZ.scaleOffset),
+                biases: inProjZ.buffer, biasesOffset: Int(inProjZ.biasOffset),
+                x: grOutputBuffer, xOffset: t * xRowBytes,
+                y: zBuffer, yOffset: t * zRowBytes,
+                m: UInt32(valueDim), n: UInt32(hiddenSize))
+        }
+        let inProjA = try model.qwen4InProjA(layer: layer)
+        for t in 0..<rows {
+            gemv4.encode(
+                commandBuffer: commandBuffer,
+                weights: inProjA.buffer, weightsOffset: Int(inProjA.offset),
+                scales: inProjA.buffer, scalesOffset: Int(inProjA.scaleOffset),
+                biases: inProjA.buffer, biasesOffset: Int(inProjA.biasOffset),
+                x: grOutputBuffer, xOffset: t * xRowBytes,
+                y: dnABuffer, yOffset: t * abRowBytes,
+                m: UInt32(valueHeads), n: UInt32(hiddenSize))
+        }
+        let inProjB = try model.qwen4InProjB(layer: layer)
+        for t in 0..<rows {
+            gemv4.encode(
+                commandBuffer: commandBuffer,
+                weights: inProjB.buffer, weightsOffset: Int(inProjB.offset),
+                scales: inProjB.buffer, scalesOffset: Int(inProjB.scaleOffset),
+                biases: inProjB.buffer, biasesOffset: Int(inProjB.biasOffset),
+                x: grOutputBuffer, xOffset: t * xRowBytes,
+                y: dnBBuffer, yOffset: t * abRowBytes,
+                m: UInt32(valueHeads), n: UInt32(hiddenSize))
+        }
+
+        let conv = try model.qwen4LinearConv1D(layer: layer)
+        guard let convOffset = cache.convStateByteOffset(layer: layer) else {
+            preconditionFailure("linear layer \(layer) has no conv state slot")
+        }
+        deltaPrep.encodeConvSilu(
+            commandBuffer: commandBuffer,
+            qkv: qkvBuffer,
+            convWeight: conv.buffer, weightOffset: Int(conv.offset),
+            stateIn: cache.convStateBuffer, stateInOffset: convOffset,
+            y: convOutBuffer,
+            stateOut: cache.convStateBuffer, stateOutOffset: convOffset,
+            channels: UInt32(qkvChannels), tokens: rows)
+
+        // Per-head L2 on q and k: the qkv row stride covers the chunk rows
+        // (the k slice starts at `2 · keyHeads · keyDim` elements).
+        qwenNorms.encodeL2PerHead(
+            commandBuffer: commandBuffer,
+            x: convOutBuffer, xOffset: 0,
+            out: dnQBuffer, outOffset: 0,
+            headDim: UInt32(keyDim), numHeads: keyHeads, rows: rows,
+            eps: epsilon, xRowStride: qkvChannels)
+        qwenNorms.encodeL2PerHead(
+            commandBuffer: commandBuffer,
+            x: convOutBuffer, xOffset: qkBytes,
+            out: dnKBuffer, outOffset: 0,
+            headDim: UInt32(keyDim), numHeads: keyHeads, rows: rows,
+            eps: epsilon, xRowStride: qkvChannels)
+        deltaPrep.encodeScale(
+            commandBuffer: commandBuffer,
+            x: dnQBuffer, xOffset: 0, out: dnQBuffer, outOffset: 0,
+            scale: 1.0 / sqrt(Float(keyDim)),
+            n: rows * keyHeads * keyDim)
+
+        let aLog = try model.qwen4ALog(layer: layer)
+        let dtBias = try model.qwen4DtBias(layer: layer)
+        deltaPrep.encodeGates(
+            commandBuffer: commandBuffer,
+            a: dnABuffer, b: dnBBuffer,
+            aLog: aLog.buffer, aLogOffset: Int(aLog.offset),
+            dtBias: dtBias.buffer, dtBiasOffset: Int(dtBias.offset),
+            betaOut: betaBuffer, decayOut: decayBuffer,
+            heads: UInt32(valueHeads), tokens: rows)
+
+        guard let deltaOffset = cache.deltaStateByteOffset(layer: layer) else {
+            preconditionFailure("linear layer \(layer) has no DeltaNet state slot")
+        }
+        deltaScan.encodeScan(
+            commandBuffer: commandBuffer,
+            q: dnQBuffer, qOffset: 0,
+            k: dnKBuffer, kOffset: 0,
+            v: convOutBuffer, vOffset: 2 * qkBytes,
+            beta: betaBuffer, decay: decayBuffer,
+            state: cache.deltaStateBuffer, stateOffset: deltaOffset,
+            o: coreOutBuffer,
+            tokens: rows,
+            valueHeads: valueHeads, keyHeads: keyHeads,
+            keyDim: keyDim, valueDim: qwen4.linearValueHeadDim,
+            vRowStride: qkvChannels)
+
+        let deltaNorm = try model.qwen4DeltaNetNorm(layer: layer)
+        qwen4Norms.encodeGatedPerHead(
+            commandBuffer: commandBuffer,
+            o: coreOutBuffer, z: zBuffer,
+            weight: deltaNorm.buffer, weightOffset: Int(deltaNorm.offset),
+            out: gatedOutBuffer,
+            headDim: UInt32(qwen4.linearValueHeadDim),
+            numHeads: valueHeads, rows: rows, eps: epsilon)
+
+        let outProj = try model.qwen4OutProj(layer: layer)
+        for t in 0..<rows {
+            gemv4.encode(
+                commandBuffer: commandBuffer,
+                weights: outProj.buffer, weightsOffset: Int(outProj.offset),
+                scales: outProj.buffer, scalesOffset: Int(outProj.scaleOffset),
+                biases: outProj.buffer, biasesOffset: Int(outProj.biasOffset),
+                x: gatedOutBuffer, xOffset: t * coreRowBytes,
+                y: layerOutputBuffer, yOffset: t * outRowBytes,
+                m: UInt32(hiddenSize), n: UInt32(valueDim))
+        }
+
+        // Hyper-connection inject: H += inj ⊙ y (3.5), in place.
+        hc.encodeInject(
+            commandBuffer: commandBuffer,
+            H: hBuffer,
+            inj: grInjectBuffer,
+            y: layerOutputBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount, tokens: rows)
+    }
+
+    /// One MoE block (3.5) over the chunk's `rows` (S22): the MLP GR with
+    /// `tokens: rows`, the BF16 router GEMV + FP32 top-8 in one dispatch,
+    /// the ids read back, the chunk's expert union fetched in groups with
+    /// the CPU/GPU overlap of the Qwen3.6 prefill (map S22 §4.3), the shared
+    /// expert and the residual per row, and the inject into `H`. Qwen4 has
+    /// no residual inside the block (the residual input is zero) and no
+    /// pair reordering (the router kernel's order is the golden order).
+    private func runLayerMoEPrefill(commandBuffer: inout MTLCommandBuffer,
+                                    layer: Int, rows: Int) async throws {
+        let hidden = hiddenSize
+        let inter = cfg.moeIntermediateSize
+        let slots = cfg.topKExperts
+        let rowBytes = hidden * MemoryLayout<Float16>.size
+        let interBytes = inter * MemoryLayout<Float16>.size
+        let weightBytes = MemoryLayout<Float>.size
+        let idBytes = MemoryLayout<UInt32>.size
+        let gateBytes = MemoryLayout<Float16>.size
+        let normRowBytes = hWidth * MemoryLayout<Float16>.size
+        let downRowBytes = (hcLowRank + hcCount) * MemoryLayout<Float16>.size
+        let actRowBytes = hcLowRank * MemoryLayout<Float16>.size
+
+        // MLP GR (3.5): same kernels and shapes as the attention GR, with
+        // the MLP weights and dedicated buffers.
+        let mlpNorm = try model.qwen4MLPHCNorm(layer: layer)
+        let mlpDown = try model.qwen4MLPInputMixDown(layer: layer)
+        let mlpUp = try model.qwen4MLPInputMixUp(layer: layer)
+        hc.encodeNorm(
+            commandBuffer: commandBuffer,
+            H: hBuffer,
+            weight: mlpNorm.buffer, weightOffset: Int(mlpNorm.offset),
+            out: mlpNormBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount,
+            tokens: rows, eps: Float(qwen4.rmsNormEps))
+        for t in 0..<rows {
+            gemv4.encode(
+                commandBuffer: commandBuffer,
+                weights: mlpDown.buffer, weightsOffset: Int(mlpDown.offset),
+                scales: mlpDown.buffer, scalesOffset: Int(mlpDown.scaleOffset),
+                biases: mlpDown.buffer, biasesOffset: Int(mlpDown.biasOffset),
+                x: mlpNormBuffer, xOffset: t * normRowBytes,
+                y: mlpDownBuffer, yOffset: t * downRowBytes,
+                m: UInt32(hcLowRank + hcCount), n: UInt32(hWidth))
+        }
+        hc.encodeAct(
+            commandBuffer: commandBuffer,
+            d: mlpDownBuffer, a: mlpActBuffer,
+            inj: mlpInjectBuffer,
+            dLen: UInt32(hcLowRank + hcCount), lowRank: UInt32(hcLowRank),
+            hcCount: hcCount, tokens: rows, mixer: false)
+        for t in 0..<rows {
+            gemv4.encode(
+                commandBuffer: commandBuffer,
+                weights: mlpUp.buffer, weightsOffset: Int(mlpUp.offset),
+                scales: mlpUp.buffer, scalesOffset: Int(mlpUp.scaleOffset),
+                biases: mlpUp.buffer, biasesOffset: Int(mlpUp.biasOffset),
+                x: mlpActBuffer, xOffset: t * actRowBytes,
+                y: mlpUpBuffer, yOffset: t * normRowBytes,
+                m: UInt32(hWidth), n: UInt32(hcLowRank))
+        }
+        hc.encodeMix(
+            commandBuffer: commandBuffer,
+            g: mlpUpBuffer, n: mlpNormBuffer, x: mlpOutputBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount, tokens: rows)
+
+        // Router: BF16 GEMV with FP32 accumulation over the rows (never
+        // quantized, C5), then the FP32 top-8 with renormalized softmax
+        // weights in one dispatch (compact [rows][slots] rows).
+        let router = try model.qwen4Router(layer: layer)
+        router4.encodeGemvBf16F32(
+            commandBuffer: commandBuffer,
+            w: router.buffer, wOffset: Int(router.offset),
+            x: mlpOutputBuffer, y: routerLogitsBuffer,
+            m: cfg.numExperts, n: hidden, tokens: rows)
+        router4.encodeTopK(
+            commandBuffer: commandBuffer,
+            logits: routerLogitsBuffer,
+            indices: routerTopIdsBuffer,
+            weights: routerTopWeightsBuffer,
+            experts: cfg.numExperts, topK: slots, rows: rows)
+
+        // The routed experts are read from the layer file (C5), so the ids
+        // must be on the CPU first: commit, read the rows' ids back, stream
+        // the blobs, and continue on a fresh command buffer.
+        commandBuffer.commit()
+        await commandBuffer.completed()
+        let idsRaw = UnsafeMutableRawBufferPointer(
+            start: routerTopIdsBuffer.contents(),
+            count: rows * slots * idBytes)
+        var union: [Int] = []
+        var unionSeen = Set<Int>()
+        for t in 0..<rows {
+            for slot in 0..<slots {
+                let id = Int(idsRaw.load(
+                    fromByteOffset: (t * slots + slot) * idBytes,
+                    as: UInt32.self))
+                if unionSeen.insert(id).inserted {
+                    union.append(id)
+                }
+            }
+        }
+        union.sort()
+
+        // C5 intra-blob offsets (routed and shared experts share the
+        // layout); the routed slot buffers start at the blob beginning.
+        let offsets = QwenMoE.expertOffsets(hidden: hidden, inter: inter)
+
+        // The chunk's expert union, in groups of at most half the layer's
+        // pread slot count, with the CPU/GPU overlap of the Qwen3.6 prefill:
+        // while the GPU executes the current group's command buffer, the CPU
+        // reads the next group around the in-flight slots.
+        let cacheSlotCount = model.routedExpertCacheSlotCount(layer: layer) ?? 16
+        let fetchGroups: [[Int]] = stride(from: 0, to: union.count,
+                                          by: max(1, cacheSlotCount / 2)).map {
+            Array(union[$0..<min($0 + max(1, cacheSlotCount / 2), union.count)])
+        }
+        var nextFetch: Task<([TensorView], Set<Int>), any Error>?
+        func startFetch(_ group: [Int], avoiding: Set<Int>)
+            -> Task<([TensorView], Set<Int>), any Error>? {
+            guard let plan = try? model.planRoutedExpertsIfPossible(
+                layer: layer, experts: group, avoidingSlots: avoiding)
+            else { return nil }
+            return Task {
+                let views = try await model.fetchRoutedExperts(plan: plan)
+                return (views, Set(plan.assignedSlots))
+            }
+        }
+        // First group: the streamer's slots are all free (the chunk before
+        // this layer's MoE drained every window).
+        nextFetch = startFetch(fetchGroups[0], avoiding: [])
+        var inFlightGroupBuffer: MTLCommandBuffer?
+        for (groupIndex, group) in fetchGroups.enumerated() {
+            // This group's blobs: read while the GPU ran the previous group,
+            // or while it was idle, for the first group.
+            let blobs: [TensorView]
+            let usedSlots: Set<Int>
+            if let task = nextFetch {
+                let fetched = try await task.value
+                blobs = fetched.0
+                usedSlots = fetched.1
+            } else {
+                // Serial fallback (a half-slot group cannot fail to place,
+                // so this is only for unexpected plan refusals): close the
+                // previous window first, then replan over all slots.
+                if let previous = inFlightGroupBuffer {
+                    await previous.completed()
+                    inFlightGroupBuffer = nil
+                }
+                blobs = try await model.fetchRoutedExperts(layer: layer,
+                                                           experts: group)
+                usedSlots = Set(0..<cacheSlotCount)
+            }
+
+            // Close the previous group's GPU window: its slots become
+            // evictable for the plan started just after the commit below.
+            if let previous = inFlightGroupBuffer {
+                await previous.completed()
+            }
+
+            let blobByExpert = Dictionary(
+                uniqueKeysWithValues: zip(group, blobs.map(\.buffer)))
+            commandBuffer = try makeCommandBuffer()
+            // One argument buffer per expert of this group, reused by every
+            // row that routes to it.
+            var groupArgBuffers: [Int: MTLBuffer] = [:]
+            groupArgBuffers.reserveCapacity(group.count)
+            for id in group {
+                guard let blob = blobByExpert[id],
+                      let argBuffer = moe.makeBlobsArgumentBuffer(
+                          blobs: [blob], slots: 1)
+                else {
+                    throw Qwen4RunnerError.argumentBufferFailed(name: "routedBlob")
+                }
+                groupArgBuffers[id] = argBuffer
+            }
+            // Every (row, slot) pair whose expert is in this group: the
+            // one-slot pass writes row t, slot j's activations and projection
+            // at (t*slots+j).
+            for t in 0..<rows {
+                for slot in 0..<slots {
+                    let id = idsRaw.load(
+                        fromByteOffset: (t * slots + slot) * idBytes,
+                        as: UInt32.self)
+                    guard let blob = blobByExpert[Int(id)],
+                          let argBuffer = groupArgBuffers[Int(id)] else { continue }
+                    let actsOffset = (t * slots + slot) * interBytes
+                    let routedOffset = (t * slots + slot) * rowBytes
+                    moe.encodeGateUpSilu(
+                        commandBuffer: commandBuffer,
+                        blobsArgBuffer: argBuffer, blobs: [blob],
+                        offsets: offsets,
+                        x: mlpOutputBuffer, xOffset: t * rowBytes,
+                        acts: expertActsBuffer, actsOffset: actsOffset,
+                        hidden: hidden, inter: inter, slots: 1)
+                    moe.encodeDown(
+                        commandBuffer: commandBuffer,
+                        blobsArgBuffer: argBuffer, blobs: [blob],
+                        offsets: offsets,
+                        acts: expertActsBuffer, actsOffset: actsOffset,
+                        routedOut: routedOutBuffer, routedOutOffset: routedOffset,
+                        hidden: hidden, inter: inter, slots: 1)
+                }
+            }
+            commandBuffer.commit()
+            // The GPU now reads `usedSlots`: plan and fetch the next group
+            // around them while it runs.
+            if groupIndex + 1 < fetchGroups.count {
+                nextFetch = startFetch(fetchGroups[groupIndex + 1],
+                                       avoiding: usedSlots)
+            }
+            inFlightGroupBuffer = commandBuffer
+        }
+        // Close the last group's window before the shared expert.
+        if let last = inFlightGroupBuffer {
+            await last.completed()
+        }
+
+        // Shared expert and residual, per row, on a fresh command buffer:
+        // the shared expert runs as a one-slot pass over the resident
+        // tensors pre-staged at init (`sharedBlobBuffers`).
+        commandBuffer = try makeCommandBuffer()
+        let sharedBlob = sharedBlobBuffers[layer]
+        guard let sharedArgBuffer = moe.makeBlobsArgumentBuffer(
+            blobs: [sharedBlob], slots: 1)
+        else {
+            throw Qwen4RunnerError.argumentBufferFailed(name: "sharedBlob")
+        }
+        let gateScalar = try model.qwen4SharedExpertGateScalar(layer: layer)
+        for t in 0..<rows {
+            moe.encodeGateUpSilu(
+                commandBuffer: commandBuffer,
+                blobsArgBuffer: sharedArgBuffer, blobs: [sharedBlob],
+                offsets: offsets,
+                x: mlpOutputBuffer, xOffset: t * rowBytes,
+                acts: sharedActsBuffer, actsOffset: t * interBytes,
+                hidden: hidden, inter: inter, slots: 1)
+            moe.encodeDown(
+                commandBuffer: commandBuffer,
+                blobsArgBuffer: sharedArgBuffer, blobs: [sharedBlob],
+                offsets: offsets,
+                acts: sharedActsBuffer, actsOffset: t * interBytes,
+                routedOut: sharedOutBuffer, routedOutOffset: t * rowBytes,
+                hidden: hidden, inter: inter, slots: 1)
+            // sg = sigmoid(W_sg · x): 4-bit GEMV (1×hidden) and the
+            // elementwise sigmoid, in place on the row's FP16 scalar.
+            gemv4.encode(
+                commandBuffer: commandBuffer,
+                weights: gateScalar.buffer, weightsOffset: Int(gateScalar.offset),
+                scales: gateScalar.buffer, scalesOffset: Int(gateScalar.scaleOffset),
+                biases: gateScalar.buffer, biasesOffset: Int(gateScalar.biasOffset),
+                x: mlpOutputBuffer, xOffset: t * rowBytes,
+                y: sharedGateBuffer, yOffset: t * gateBytes,
+                m: 1, n: UInt32(hidden))
+            qwenRouter.encodeSigmoid(
+                commandBuffer: commandBuffer,
+                x: sharedGateBuffer, xOffset: t * gateBytes,
+                out: sharedGateBuffer, outOffset: t * gateBytes,
+                count: 1)
+            // y = Σ w·routed + sg·shared (3.5); Qwen4 has no residual inside
+            // the block, so the residual input is zero.
+            moe.encodeResidual(
+                commandBuffer: commandBuffer,
+                residual: zeroHiddenBuffer, residualOffset: t * rowBytes,
+                routedOut: routedOutBuffer,
+                routedOutOffset: t * slots * rowBytes,
+                sharedOut: sharedOutBuffer, sharedOutOffset: t * rowBytes,
+                routingW: routerTopWeightsBuffer,
+                routingWOffset: t * slots * weightBytes,
+                sg: sharedGateBuffer, sgOffset: t * gateBytes,
+                y: moeOutBuffer, yOffset: t * rowBytes,
+                hidden: hidden, slots: slots)
+        }
+
+        // Hyper-connection inject: H += inj_m ⊙ y (3.5), in place.
+        hc.encodeInject(
+            commandBuffer: commandBuffer,
+            H: hBuffer,
+            inj: mlpInjectBuffer,
+            y: moeOutBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount, tokens: rows)
     }
 
     // MARK: - ContinuableLogitProducer

@@ -1043,6 +1043,103 @@ struct Qwen4ForwardRunnerTests {
         }
     }
 
+    /// S22 step 2: the chunked prefill of p0–p5 (the linear layers and the
+    /// MoE on the whole chunk; the PLE and the attention still run one row at
+    /// a time until steps 3–4) reproduces the S21 decode last-position logits
+    /// (cosine ≥ 0.9999, the card's bound) and the goldens (the revised S21
+    /// threshold: `logits_last` cosine ≥ 0.994 on p0/p1). A multi-chunk run
+    /// of p4 (chunk 4) proves the chunk loop, the cache advance and the n-gram
+    /// history across chunks. The top-1 comparisons are printed without a
+    /// threshold: the asserted criterion is the cosine, and the golden
+    /// top-1s inherit the S21 bf16-golden floor.
+    @Test("the chunked prefill of p0–p5 matches the decode and the goldens")
+    func chunkedPrefillMatchesDecodeAndGolden() async throws {
+        let env = try makeEnvironment()
+        let runner = env.runner
+        let vocabSize = env.model.config.vocabSize
+        let logits = try #require(env.device.makeBuffer(
+            length: vocabSize * MemoryLayout<Float16>.size,
+            options: .storageModeShared))
+
+        for prompt in ["p0", "p1", "p2", "p3", "p4", "p5"] {
+            let ids = try promptIDs(prompt)
+            // S21 decode reference: token by token, the last-position logits.
+            runner.reset()
+            for (position, id) in ids.enumerated() {
+                try await runner.produce(token: id, position: position,
+                                         into: logits)
+            }
+            let decodeLogits = Self.readFP16(logits, byteOffset: 0,
+                                             count: vocabSize)
+
+            // Chunked prefill: one chunk (the prompts are ≤ 39 tokens).
+            runner.reset()
+            let config = PrefillRuntimeConfig.defaultChunked
+                .replacingChunkTokens(Qwen4ForwardRunner.maxPrefillChunkTokens)
+            let result = try await runner.prefillChunked(
+                tokens: ids[...], startPosition: 0, outputMode: .logits,
+                config: config, into: logits, onProgress: { _ in })
+            #expect(result.newPosition == ids.count)
+            #expect(result.seed == .logitsWritten)
+            #expect(runner.continuationPosition == ids.count)
+            #expect(!runner.chunkCommitState.isDirty)
+            let prefillLogits = Self.readFP16(logits, byteOffset: 0,
+                                              count: vocabSize)
+            let value = cosine(prefillLogits, decodeLogits)
+            let decodeTop = Self.topIndices(decodeLogits, k: 1).first
+            let prefillTop = Self.topIndices(prefillLogits, k: 1).first
+            print("S22 step 2 \(prompt) prefill-vs-decode last-logits " +
+                  "cosine: \(value), top-1 decode \(decodeTop ?? -1) vs " +
+                  "prefill \(prefillTop ?? -1)")
+            #expect(value >= 0.9999,
+                    "\(prompt) prefill-vs-decode last-logits cosine \(value) < 0.9999 (S22 card)")
+
+            // Golden: the last-position logits of p0/p1 against
+            // `logits_last.json` (revised S21 threshold), and the
+            // last-position top-1 of every prompt against `logits_topk.json`
+            // (printed, no threshold).
+            if prompt == "p0" || prompt == "p1" {
+                let (shape, expected) = try goldenF16("logits_last", prompt)
+                #expect(shape == [vocabSize])
+                let goldenValue = cosine(prefillLogits, expected)
+                print("S22 step 2 \(prompt) prefill-vs-golden logits_last " +
+                      "cosine: \(goldenValue)")
+                #expect(goldenValue >= 0.994,
+                        "logits_last \(prompt) cosine \(goldenValue) < 0.994 (Qwen4 bf16-golden threshold, S21 step-7 resolution)")
+            }
+            let goldenTop = try logitsTopKGolden(prompt)
+            let lastPosition = ids.count - 1
+            let expectedTop = goldenTop.topIds[lastPosition].first
+            print("S22 step 2 \(prompt) last top-1: golden \(expectedTop ?? -1) " +
+                  "vs prefill \(prefillTop ?? -1)")
+        }
+
+        // Multi-chunk: p4 (39 tokens) in chunks of 4, ten chunks. The chunk
+        // loop, the per-chunk cache advance and the n-gram history across
+        // chunks must reproduce the decode last-position logits.
+        runner.reset()
+        let p4 = try promptIDs("p4")
+        for (position, id) in p4.enumerated() {
+            try await runner.produce(token: id, position: position, into: logits)
+        }
+        let p4Decode = Self.readFP16(logits, byteOffset: 0, count: vocabSize)
+        runner.reset()
+        let smallConfig = PrefillRuntimeConfig.defaultChunked
+            .replacingChunkTokens(4)
+        let multiResult = try await runner.prefillChunked(
+            tokens: p4[...], startPosition: 0, outputMode: .logits,
+            config: smallConfig, into: logits, onProgress: { _ in })
+        #expect(multiResult.newPosition == p4.count)
+        #expect(multiResult.seed == .logitsWritten)
+        #expect(runner.continuationPosition == p4.count)
+        let p4Prefill = Self.readFP16(logits, byteOffset: 0, count: vocabSize)
+        let p4Value = cosine(p4Prefill, p4Decode)
+        print("S22 step 2 p4 chunk-4 prefill-vs-decode last-logits " +
+              "cosine: \(p4Value)")
+        #expect(p4Value >= 0.9999,
+                "p4 chunk-4 prefill-vs-decode last-logits cosine \(p4Value) < 0.9999 (S22 card)")
+    }
+
     /// The per-position outputs of one full p6 decode run (step 8).
     private struct P6Decode {
         /// Top-1 id (first maximum) of the logits at every position.
