@@ -18,6 +18,7 @@ import Metal
 /// are thread-safe for encoding and the debug taps are test-only
 /// single-thread state.
 final class Qwen4ForwardRunner: LogitProducer,
+                                ChunkedPrefillRunner,
                                 ContinuableLogitProducer,
                                 ContextWindowReporting, @unchecked Sendable {
 

@@ -1426,6 +1426,125 @@ struct Qwen4ForwardRunnerTests {
         }
     }
 
+    /// Holds the runner and the logits buffer for a child task (the runner
+    /// is `@unchecked Sendable`; the buffer is only read after the task).
+    private final class PrefillJob: @unchecked Sendable {
+        let runner: any ChunkedPrefillRunner
+        let logits: MTLBuffer
+        init(runner: any ChunkedPrefillRunner, logits: MTLBuffer) {
+            self.runner = runner
+            self.logits = logits
+        }
+    }
+
+    /// S22 step 6: the runner is a `ChunkedPrefillRunner` (driven here
+    /// through the protocol), and a cancelled prefill stops between chunks:
+    /// the chunks already run stay committed in the cache, no prefix
+    /// snapshot is stored, the runner refuses a further prefill until
+    /// `reset()`, and after the reset the same prefill gives the same logits
+    /// as an uninterrupted one.
+    @Test("a cancelled Qwen4 chunked prefill stops between chunks and needs a reset")
+    func chunkedPrefillCancellation() async throws {
+        let env = try makeEnvironment(maxContext: 2048)
+        let runner = env.runner
+        let vocabSize = env.model.config.vocabSize
+        let ids = Array(try p6PlainIDs()[0..<1024])
+        let logits = try #require(env.device.makeBuffer(
+            length: vocabSize * MemoryLayout<Float16>.size,
+            options: .storageModeShared))
+        let config = PrefillRuntimeConfig.defaultChunked.replacingChunkTokens(256)
+        let job = PrefillJob(runner: runner, logits: logits)
+
+        runner.reset()
+        _ = try await job.runner.prefillChunked(
+            tokens: ids[...], startPosition: 0, outputMode: .logits,
+            config: config, into: logits, onProgress: { _ in })
+        let reference = Self.readFP16(logits, byteOffset: 0, count: vocabSize)
+
+        runner.reset()
+        let task = Task { () async throws -> PrefillResult in
+            try await job.runner.prefillChunked(
+                tokens: ids[...], startPosition: 0, outputMode: .logits,
+                config: config, into: job.logits,
+                onProgress: { completed in
+                    // Cancel this task once the first chunk is committed.
+                    if completed == 256 {
+                        withUnsafeCurrentTask { $0?.cancel() }
+                    }
+                })
+        }
+        await #expect(throws: CancellationError.self) {
+            _ = try await task.value
+        }
+        #expect(runner.cache.position == 256,
+                "the first chunk stays committed, the rest never ran")
+        #expect(runner.cache.storedSnapshots.isEmpty,
+                "an interrupted prefill stores no prefix snapshot")
+        await #expect(throws: PrefillError.self) {
+            _ = try await job.runner.prefillChunked(
+                tokens: ids[256...], startPosition: 256, outputMode: .logits,
+                config: config, into: logits, onProgress: { _ in })
+        }
+
+        runner.reset()
+        _ = try await job.runner.prefillChunked(
+            tokens: ids[...], startPosition: 0, outputMode: .logits,
+            config: config, into: logits, onProgress: { _ in })
+        let again = Self.readFP16(logits, byteOffset: 0, count: vocabSize)
+        print("S22 step 6 prefill after a cancelled one: bit-identical "
+              + "\(again == reference), cosine \(cosine(again, reference))")
+        #expect(again == reference,
+                "a prefill after reset matches the uninterrupted prefill")
+    }
+
+    /// S22 step 6 (report): the memory of the runner's work buffers, which
+    /// carry `maxPrefillChunkTokens` rows for the chunked prefill (decode
+    /// uses row 0). Every `MTLBuffer` stored property is summed (the shared
+    /// expert blobs and the cache reported apart); the per-token figure is
+    /// that total over 2.048 rows, an upper bound since a few small buffers
+    /// are decode-only.
+    @Test("the Qwen4 chunk work buffers (report)")
+    func chunkWorkBufferMemory() throws {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let directory = try #require(Qwen4TestResources.modelURL)
+        let model = try Model.load(directoryURL: directory, device: device)
+        let context = try MetalContext()
+        let before = context.device.currentAllocatedSize
+        let runner = try Qwen4ForwardRunner(model: model, context: context,
+                                            maxContext: 2048)
+        let after = context.device.currentAllocatedSize
+        var work: [(String, Int)] = []
+        var sharedBlobs = 0
+        for child in Mirror(reflecting: runner).children {
+            if let buffer = child.value as? MTLBuffer {
+                work.append((child.label ?? "?", buffer.length))
+            } else if let buffers = child.value as? [MTLBuffer] {
+                sharedBlobs += buffers.reduce(0) { $0 + $1.length }
+            }
+        }
+        var cacheBytes = 0
+        for child in Mirror(reflecting: runner.cache).children {
+            if let buffer = child.value as? MTLBuffer {
+                cacheBytes += buffer.length
+            } else if let buffers = child.value as? [MTLBuffer] {
+                cacheBytes += buffers.reduce(0) { $0 + $1.length }
+            }
+        }
+        let total = work.reduce(0) { $0 + $1.1 }
+        let mib = { (bytes: Int) in Double(bytes) / 1_048_576 }
+        print("S22 step 6 work buffers: \(work.count) buffers, \(total) B "
+              + "(\(mib(total)) MiB) at \(Qwen4ForwardRunner.maxPrefillChunkTokens) "
+              + "rows, \(total / Qwen4ForwardRunner.maxPrefillChunkTokens) B per row")
+        for (name, bytes) in work.sorted(by: { $0.1 > $1.1 }).prefix(8) {
+            print("S22 step 6 work buffer \(name): \(bytes) B (\(mib(bytes)) MiB)")
+        }
+        print("S22 step 6 shared expert blobs: \(sharedBlobs) B (\(mib(sharedBlobs)) MiB); "
+              + "cache at maxContext 2048: \(cacheBytes) B (\(mib(cacheBytes)) MiB); "
+              + "device allocation across the runner init: \(after - before) B "
+              + "(\(mib(after - before)) MiB)")
+        #expect(total > 0)
+    }
+
     /// The per-position outputs of one full p6 decode run (step 8).
     private struct P6Decode {
         /// Top-1 id (first maximum) of the logits at every position.
