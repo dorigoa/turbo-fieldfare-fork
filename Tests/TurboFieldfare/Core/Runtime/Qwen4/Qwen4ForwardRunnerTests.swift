@@ -896,9 +896,12 @@ struct Qwen4ForwardRunnerTests {
     }
 
     /// S21 step 7: teacher-forced logits over all positions of p0–p5 against
-    /// `logits_topk.json` (C8: the top-1 id is identical in ≥ 98% of the
-    /// positions). Every prompt starts from `reset()`, which also proves the
-    /// step-7 reset for a new prompt.
+    /// `logits_topk.json`. C8 asked for top-1 ≥ 98% against the S9 bf16
+    /// goldens, but the measured Qwen4 floor is 94.06% (the golden `top_logits`
+    /// are exact bf16 values whose accumulated rounding dominates the gap);
+    /// the user resolved the S21 step-7 block on 2026-12-11 with the dedicated
+    /// threshold of the report's option a: top-1 ≥ 93%. Every prompt starts
+    /// from `reset()`, which also proves the step-7 reset for a new prompt.
     @Test("the full-model top-20 logits match the logits_topk golden")
     func fullModelTopKLogitsMatchGolden() async throws {
         let env = try makeEnvironment()
@@ -953,12 +956,15 @@ struct Qwen4ForwardRunnerTests {
         let meanOverlap = Double(overlapSum) / Double(totalPositions) / 20.0
         print("S21 step 7 top-1 rate over p0–p5: \(top1Rate) " +
               "(\(top1Matches)/\(totalPositions)), mean top-20 overlap: \(meanOverlap)")
-        #expect(top1Rate >= 0.98,
-                "top-1 rate \(top1Rate) < 0.98 over p0–p5 (C8)")
+        #expect(top1Rate >= 0.93,
+                "top-1 rate \(top1Rate) < 0.93 over p0–p5 (Qwen4 bf16-golden threshold, S21 step-7 resolution)")
     }
 
     /// S21 step 7: the complete last-position logits of p0 and p1 against
-    /// `logits_last.json` (C8: cosine ≥ 0.999).
+    /// `logits_last.json`. C8 asked for cosine ≥ 0.999 against the S9 bf16
+    /// goldens, but the measured Qwen4 floor is 0.994994 (p1); the user
+    /// resolved the S21 step-7 block on 2026-12-11 with the dedicated
+    /// threshold of the report's option a: cosine ≥ 0.994.
     @Test("the full-model last logits match the logits_last golden")
     func fullModelLastLogitsMatchGolden() async throws {
         let env = try makeEnvironment()
@@ -1003,8 +1009,8 @@ struct Qwen4ForwardRunnerTests {
             print("S21 step 7 logits_last \(prompt) cosine: \(value), " +
                   "relative L2: \(relativeL2)")
             print("S21 step 7 logits_last \(prompt) golden top-5: \(table)")
-            #expect(value >= 0.999,
-                    "logits_last \(prompt) cosine \(value) < 0.999 (C8)")
+            #expect(value >= 0.994,
+                    "logits_last \(prompt) cosine \(value) < 0.994 (Qwen4 bf16-golden threshold, S21 step-7 resolution)")
         }
     }
 }
