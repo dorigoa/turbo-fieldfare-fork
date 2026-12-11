@@ -1164,6 +1164,8 @@ del checkpoint MLX (gli stessi file che il repack copia per Qwen3.6).
 | `model/logits_topk.json` | per prompt e posizione: `top_ids` e `top_logits` (20), teacher forcing | S9 |
 | `model/logits_last.json` | logit completi dell'ultima posizione di p0, p1, p6 (f16) | S9 |
 | `model/greedy.json` | 32 token greedy per i prompt p0–p5 | S9 |
+| `model/greedy_fp32.json` | 32 token greedy per p0–p5 di `mlx-lm` in FP32, con i due logit più alti di ogni passo (riferimento del passo 9 di S21) | S21 |
+| `model/p6_nll.json` | NLL e top-1 con teacher forcing di `mlx-lm` sui record di p6 in testo semplice (con gli ID) e su p6 in chat | S21 |
 | `model/hidden_p0.json` | `H` di p0 dopo l'embedding, dopo i layer 0, 1, 3, 39, e `x` del mixer finale | S9 |
 | `model/layer0_internals.json`, `layer1_ple.json`, `layer3_internals.json` | grandezze interne di Appendice D, primi 8 token di p0 | S9 |
 | `model/qsa_p6.json` | per 8 posizioni di p6 oltre 2048, in 2 layer: blocchi scelti, punteggi, `x` dopo il layer | S9 |
@@ -1197,14 +1199,26 @@ little-endian) oppure `"f16b64"` (solo logit completi). Nessun file sopra i
   e il decode un token alla volta, quindi su p6 i confronti con i golden dei
   layer profondi non distinguono un runner giusto da uno sbagliato. Per p6
   valgono solo: indexer (insiemi ≥ 98%) e `H_out` (≥ 0,995) del layer 3;
-  determinismo e `reset()`; il comportamento sul prompt: con teacher forcing,
-  log-probabilità media del token successivo del prompt (NLL) entro 0,02 nat
-  per token da quella di `mlx-lm` in prefill, e top-1 rispetto al token
-  successivo non più di 1 punto percentuale sotto quello di `mlx-lm`, sia su
-  tutte le posizioni sia su quelle oltre 2048. La regola dello 0,5% sui
-  punteggi dei blocchi, i layer profondi, il top-1 contro il golden e il
-  coseno dei logit dell'ultima posizione di p6 vanno nel report, senza
-  soglia.
+  determinismo e `reset()`; il comportamento: con teacher forcing,
+  log-probabilità media del token successivo (NLL) entro 0,02 nat per token
+  da quella di `mlx-lm` in prefill, e top-1 rispetto al token successivo non
+  più di 1 punto percentuale sotto quello di `mlx-lm`, sia su tutte le
+  posizioni sia su quelle oltre 2048. La NLL si misura sui record di p6 come
+  testo semplice (il contenuto del messaggio utente senza template di chat,
+  5.864 token), non su p6 in formato chat: dentro il turno utente il modello
+  non è addestrato a prevedere i token, e lì la NLL di `mlx-lm` cambia di
+  ~0,1 nat fra bf16 e FP32 o fra prefill e decode (S21, blocco (c) del passo
+  8, risolto il 2026-12-11 da Claude su delega dell'utente). La NLL di p6 in
+  chat, la regola dello 0,5% sui punteggi dei blocchi, i layer profondi, il
+  top-1 contro il golden e il coseno dei logit dell'ultima posizione di p6
+  vanno nel report, senza soglia.
+- Greedy (S21, passo 9, risolto il 2026-12-11 da Claude su delega
+  dell'utente): la continuazione greedy di riferimento è quella di `mlx-lm`
+  in FP32 (`greedy_fp32.json`), che coincide in prefill e un token alla
+  volta su tutti e sei i prompt. In bf16 la continuazione dipende dal
+  percorso numerico: `mlx-lm` stesso, un token alla volta, ripete il proprio
+  golden `greedy.json` solo su 2 prompt su 6, e in FP32 su 3. Il confronto
+  con `greedy.json` va nel report, senza soglia.
 
 **C9 — Test con il modello o con il tokenizer.** Un helper di test
 `Qwen4TestResources` (in `Tests/TurboFieldfare/Core/Runtime/Qwen4/`, creato in
@@ -2123,7 +2137,9 @@ tolleranze in C8; i test con il modello seguono C9.
 `Tests/TurboFieldfare/Core/Runtime/Qwen4/`; la mappa
 `docs/plans/qwen4-migration/reports/S21-map.md`; per il passo 8
 `docs/plans/qwen4-migration/tools/p6_nll_reference.py` e
-`Tests/Qwen4Fixtures/model/p6_nll.json` (nuovi). CLI, server e app non si
+`Tests/Qwen4Fixtures/model/p6_nll.json` (nuovi); per il passo 9
+`docs/plans/qwen4-migration/tools/greedy_fp32_reference.py` e
+`Tests/Qwen4Fixtures/model/greedy_fp32.json` (nuovi). CLI, server e app non si
 toccano.
 
 **Passi.**
@@ -2169,26 +2185,32 @@ toccano.
    di C8; il report S21 ha il dossier):
    - indexer e `H_out` del layer 3 contro `qsa_p6.json`: insiemi ≥ 98%,
      `H_out` ≥ 0,995;
-   - determinismo (due esecuzioni identiche), `reset()`, QSA attiva a ogni
+   - determinismo (una seconda esecuzione dei primi 2.200 token di p6,
+     regione densa e QSA, identica alla prima), `reset()`, QSA attiva a ogni
      posizione oltre 2.048;
    - NLL: `tools/p6_nll_reference.py` (nuovo, lanciato con
      `scratch/qwen4-venv/bin/python -I`; riusa `make_model_golden.py` per
      modello e token come gli script di `scratch/s21_diag/`) esegue `mlx-lm`
-     in prefill su p6 e calcola in FP32, su tutto il vocabolario, la
-     log-probabilità del token successivo del prompt a ogni posizione. In
-     `Tests/Qwen4Fixtures/model/p6_nll.json` scrive NLL media e top-1
-     rispetto al token successivo, su tutte le posizioni e su quelle oltre
-     2.048, con il numero di posizioni. Il test di p6 calcola gli stessi
-     numeri dai logit del runner nella stessa esecuzione: NLL media entro
+     in prefill e calcola in FP32, su tutto il vocabolario, la
+     log-probabilità del token successivo a ogni posizione di due sequenze:
+     i record di p6 come testo semplice (`plain`, soglie) e p6 in chat
+     (`chat`, solo report; vedi la voce p6 di C8). In
+     `Tests/Qwen4Fixtures/model/p6_nll.json` scrive per ciascuna NLL media e
+     top-1 rispetto al token successivo, su tutte le posizioni e su quelle
+     oltre 2.048, con il numero di posizioni, e gli ID di `plain`. Il test di
+     p6 calcola gli stessi numeri dai logit del runner: NLL media entro
      0,02 nat per token, top-1 non più di 1 punto percentuale sotto, in
-     tutti e due gli insiemi. `mlx-lm` gira solo con il runner fermo (memoria,
-     2.4);
+     tutti e due gli insiemi di `plain`. `mlx-lm` gira solo con il runner
+     fermo (memoria, 2.4);
    - nel report, senza soglia: regola dello 0,5% sui punteggi (il 512-esimo
      vero è il minimo dei punteggi scelti), layer 39, top-1 contro il golden,
      coseno dei logit dell'ultima posizione.
-9. Greedy: 32 token per p0–p5 contro `greedy.json` (il ciclo sta nel test, con
-   `Qwen4Tokenizer`), identici per almeno 4 su 6; ogni divergenza spiegata
-   con i due logit in gioco.
+9. Greedy: 32 token per p0–p5 (il ciclo sta nel test, con
+   `Qwen4Tokenizer`) contro `greedy_fp32.json` (voce Greedy di C8; scritto
+   da `tools/greedy_fp32_reference.py`, nuovo, lanciato con
+   `scratch/qwen4-venv/bin/python -I` e il runner fermo), identici per
+   almeno 4 su 6; ogni divergenza spiegata con i due logit in gioco, del
+   runner e del riferimento. Il confronto con `greedy.json` va nel report.
 10. Nel report: continuazione greedy di p0 e p4 in testo, i numeri di C8,
     tempo per token a contesto corto e a ~6.000 token. Poi 2.9.
 
@@ -2531,8 +2553,8 @@ script e log in `scratch/`.
 
 **Passi.**
 
-1. Correttezza: tutti i test Qwen4 con il modello (C8; per p6 la sua voce
-   p6, decisa dopo S21).
+1. Correttezza: tutti i test Qwen4 con il modello (C8; per p6 e per il
+   greedy le loro voci, decise dopo S21).
 2. Regressione di Gemma 4-bit e Qwen3.6: output greedy sui prompt del
    benchmark identici a quelli di `main`. Senza worktree: annota l'hash di
    `origin/main`, `git checkout --detach origin/main`, build release, salva gli

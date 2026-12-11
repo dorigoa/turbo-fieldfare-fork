@@ -1053,6 +1053,9 @@ struct Qwen4ForwardRunnerTests {
         var hit: [Bool]
         /// Full logits row captured at the requested positions.
         var logits: [Int: [Float]]
+        /// Mean `produce` time (ms) over the last 100 positions (~5.800
+        /// tokens of context, step 10).
+        var lateMsPerToken: Double
     }
 
     /// Top-1 id (first maximum, the golden tie order) of the runner's FP16
@@ -1099,8 +1102,13 @@ struct Qwen4ForwardRunnerTests {
         var hit: [Bool] = []
         var captured: [Int: [Float]] = [:]
         let last = ids.count - 1
+        let clock = ContinuousClock()
+        var lateTime = Duration.zero
+        let lateStart = max(0, ids.count - 100)
         for (t, id) in ids.enumerated() {
+            let start = clock.now
             try await runner.produce(token: id, position: t, into: logits)
+            if t >= lateStart { lateTime += clock.now - start }
             let target = (score && t < last) ? Int(ids[t + 1]) : nil
             let scored = Self.scoreLogits(logits, vocabSize: vocabSize,
                                           target: target)
@@ -1114,33 +1122,44 @@ struct Qwen4ForwardRunnerTests {
                                             count: vocabSize)
             }
         }
-        return P6Decode(argmax: argmax, nll: nll, hit: hit, logits: captured)
+        let lateMs = Double(lateTime.components.seconds) * 1000
+            + Double(lateTime.components.attoseconds) / 1e15
+        return P6Decode(argmax: argmax, nll: nll, hit: hit, logits: captured,
+                        lateMsPerToken: lateMs / Double(ids.count - lateStart))
     }
 
     /// One set of the `p6_nll.json` mlx-lm reference (all positions or those
     /// past 2048): the position count, the mean NLL and the top-1 rate.
-    private func p6NllSet(_ object: [String: Any], _ key: String) throws
+    private func p6NllSet(_ object: [String: Any], _ sequence: String,
+                          _ key: String) throws
         -> (count: Int, meanNll: Double, top1: Double) {
-        let entry = try #require(object[key] as? [String: Any])
+        let sequenceObject = try #require(object[sequence] as? [String: Any])
+        let entry = try #require(sequenceObject[key] as? [String: Any])
         let count = try #require((entry["positions"] as? NSNumber)?.intValue)
         let meanNll = try #require((entry["mean_nll"] as? NSNumber)?.doubleValue)
         let top1 = try #require((entry["top1_rate"] as? NSNumber)?.doubleValue)
         return (count, meanNll, top1)
     }
 
-    /// S21 step 8 (user decision 2026-12-11, option b + behaviour check): the
-    /// QSA decode of p6 (5.887 tokens, one per `produce`). Against the bf16
-    /// goldens the deep layers of p6 are chaos between numerical paths (mlx-lm
-    /// itself diverges from its own prefill), so the asserted criteria are the
-    /// robust ones of the C8 p6 entry: the layer-3 indexer sets (≥ 98%) and
-    /// `H_out` (≥ 0.995) against `qsa_p6.json`; the dense rule, i.e. the QSA
-    /// path active at every position past the dense region; `reset()`;
-    /// determinism (a second identical run); and the teacher-forced
+    /// S21 step 8 (user decision 2026-12-11, option b + behaviour check; NLL
+    /// reference moved to the plain-text records on 2026-12-11, S21 report,
+    /// block (c) resolution): the QSA decode of p6 (5.887 tokens, one per
+    /// `produce`). Against the bf16 goldens the deep layers of p6 are chaos
+    /// between numerical paths, so the asserted criteria are the robust ones
+    /// of the C8 p6 entry: the layer-3 indexer sets (≥ 98%) and `H_out`
+    /// (≥ 0.995) against `qsa_p6.json`; the dense rule, i.e. the QSA path
+    /// active at every position past the dense region; `reset()`;
+    /// determinism (a second run over the first 2.200 tokens, dense region
+    /// and QSA, bit-identical to the first); and the teacher-forced
     /// next-token behaviour against `p6_nll.json` (mean NLL within 0.02 nat
     /// per token, top-1 no more than 1 point lower, on all positions and on
-    /// those past 2048). The 0.5% score rule, the layer-39 numbers, the top-1
-    /// against the golden and the last-position logit cosine are printed for
-    /// the report without a threshold.
+    /// those past 2048) on the records of p6 as plain text (5.864 tokens,
+    /// QSA active past 2050). Inside the chat user turn of p6 the model's
+    /// next-token distribution is degenerate and mlx-lm's own NLL moves by
+    /// ~0.1 nat between bf16 and FP32 or prefill and decode, so the chat NLL
+    /// is printed without a threshold, like the 0.5% score rule, the
+    /// layer-39 numbers, the top-1 against the golden and the last-position
+    /// logit cosine.
     @Test("the QSA decode of p6 matches the golden and the mlx-lm NLL reference")
     func qsaP6DecodeMatchesGolden() async throws {
         let env = try makeEnvironment(maxContext: 6000)
@@ -1161,8 +1180,14 @@ struct Qwen4ForwardRunnerTests {
         let nllData = try Data(contentsOf: Qwen4TestResources.fixtures
             .appendingPathComponent("model/p6_nll.json"))
         let nllObject = try JSONSerialization.jsonObject(with: nllData) as! [String: Any]
-        let goldenAll = try p6NllSet(nllObject, "all")
-        let goldenBeyond = try p6NllSet(nllObject, "beyond_2048")
+        let plainAll = try p6NllSet(nllObject, "plain", "all")
+        let plainBeyond = try p6NllSet(nllObject, "plain", "beyond_2048")
+        let chatAll = try p6NllSet(nllObject, "chat", "all")
+        let chatBeyond = try p6NllSet(nllObject, "chat", "beyond_2048")
+        let plainObject = try #require(nllObject["plain"] as? [String: Any])
+        let plainIDs = try #require(plainObject["ids"] as? [Int]).map(Int32.init)
+        #expect(plainIDs.count == plainAll.count + 1)
+        #expect(plainIDs.count <= 6000)
 
         // The logits of the 59 `logits_topk.json` positions plus the last one,
         // for the report-only top-1 and last-logit diagnostics.
@@ -1190,6 +1215,8 @@ struct Qwen4ForwardRunnerTests {
             capture: logitCapture, score: true)
         #expect(runner.tappedHiddenCount == positions.count)
         #expect(runner.tappedQsaSamples.count == 2 * positions.count)
+        print("S21 step 8 decode time per token over the last 100 positions " +
+              "of p6 (test build, run 1 with captures): \(run1.lateMsPerToken) ms")
 
         // H_out: layer 3 asserted (C8 p6 ≥ 0.995), layer 39 reported only.
         let hWidth = runner.hWidth
@@ -1307,29 +1334,28 @@ struct Qwen4ForwardRunnerTests {
         print("S21 step 8 dense rule: \(denseMismatches) mismatches; first sparse " +
               "position \(dense.firstIndex { $0 == 0 } ?? -1)")
 
-        // Teacher-forced next-token NLL against the mlx-lm prefill reference.
-        #expect(run1.nll.count == goldenAll.count)
-        let meanNllAll = Double(run1.nll.reduce(0, +)) / Double(run1.nll.count)
-        let top1All = Double(run1.hit.filter { $0 }.count) / Double(run1.hit.count)
+        // Teacher-forced next-token NLL of the chat p6 (report only: the
+        // chat user turn is a degenerate regime, see the doc comment).
         let beyondStart = 2049  // positions t > 2048
-        let nllBeyond = Array(run1.nll[beyondStart...])
-        let hitBeyond = Array(run1.hit[beyondStart...])
-        #expect(nllBeyond.count == goldenBeyond.count)
-        let meanNllBeyond = Double(nllBeyond.reduce(0, +)) / Double(nllBeyond.count)
-        let top1Beyond = Double(hitBeyond.filter { $0 }.count) / Double(hitBeyond.count)
-        print("S21 step 8 NLL all: mean \(meanNllAll) (golden \(goldenAll.meanNll)), " +
-              "top-1 \(top1All) (golden \(goldenAll.top1))")
-        print("S21 step 8 NLL beyond 2048: mean \(meanNllBeyond) " +
-              "(golden \(goldenBeyond.meanNll)), top-1 \(top1Beyond) " +
-              "(golden \(goldenBeyond.top1))")
-        #expect(abs(meanNllAll - goldenAll.meanNll) <= 0.02,
-                "p6 mean NLL (all) \(meanNllAll) differs from mlx-lm \(goldenAll.meanNll) by more than 0.02 nat (C8 p6)")
-        #expect(abs(meanNllBeyond - goldenBeyond.meanNll) <= 0.02,
-                "p6 mean NLL (beyond 2048) \(meanNllBeyond) differs from mlx-lm \(goldenBeyond.meanNll) by more than 0.02 nat (C8 p6)")
-        #expect(top1All >= goldenAll.top1 - 0.01,
-                "p6 top-1 (all) \(top1All) is more than 1 point below mlx-lm \(goldenAll.top1) (C8 p6)")
-        #expect(top1Beyond >= goldenBeyond.top1 - 0.01,
-                "p6 top-1 (beyond 2048) \(top1Beyond) is more than 1 point below mlx-lm \(goldenBeyond.top1) (C8 p6)")
+        func nllSummary(_ run: P6Decode) -> (all: Double, top1All: Double,
+                                              beyond: Double, top1Beyond: Double,
+                                              countAll: Int, countBeyond: Int) {
+            let nllBeyond = Array(run.nll[beyondStart...])
+            let hitBeyond = Array(run.hit[beyondStart...])
+            return (Double(run.nll.reduce(0, +)) / Double(run.nll.count),
+                    Double(run.hit.filter { $0 }.count) / Double(run.hit.count),
+                    Double(nllBeyond.reduce(0, +)) / Double(nllBeyond.count),
+                    Double(hitBeyond.filter { $0 }.count) / Double(hitBeyond.count),
+                    run.nll.count, nllBeyond.count)
+        }
+        let chatNll = nllSummary(run1)
+        #expect(chatNll.countAll == chatAll.count)
+        #expect(chatNll.countBeyond == chatBeyond.count)
+        print("S21 step 8 chat p6 NLL (report only) all: mean \(chatNll.all) " +
+              "(mlx-lm \(chatAll.meanNll)), top-1 \(chatNll.top1All) (mlx-lm \(chatAll.top1))")
+        print("S21 step 8 chat p6 NLL (report only) beyond 2048: mean " +
+              "\(chatNll.beyond) (mlx-lm \(chatBeyond.meanNll)), top-1 " +
+              "\(chatNll.top1Beyond) (mlx-lm \(chatBeyond.top1))")
 
         // Report-only diagnostics: top-1 against the golden and the
         // last-position logit cosine (chaos between numerical paths, no
@@ -1350,7 +1376,7 @@ struct Qwen4ForwardRunnerTests {
         let lastCosine = cosine(actualLast, expectedLast)
         print("S21 step 8 logits_last p6 cosine (report only): \(lastCosine)")
 
-        // ---- Determinism: a second identical run after `reset()`. ----
+        // State kept from run 1 for the determinism check of run 3.
         var qsaBlocks1: [Int: [Int32]] = [:]
         for position in positions {
             let sample = try #require(runner.tappedQsaSamples[
@@ -1362,28 +1388,184 @@ struct Qwen4ForwardRunnerTests {
         runner.reset()
         #expect(runner.tappedHiddenCount == 0)
         #expect(runner.tappedQsaSamples.isEmpty)
-        runner.debugHiddenTap = nil  // the hidden taps are not needed again
 
-        let run2 = try await runP6Decode(
-            runner, ids: ids, logits: logits, vocabSize: vocabSize,
-            capture: logitCapture, score: false)
-        #expect(runner.tappedQsaSamples.count == 2 * positions.count)
+        // ---- Run 2: the records of p6 as plain text, NLL asserted. ----
+        runner.debugHiddenTap = nil
+        runner.debugTapPositions = nil
+        runner.debugQsaCaptureLayers = []
+        runner.debugQsaCapturePositions = []
+        runner.debugDenseFlags = nil
+        let plainRun = try await runP6Decode(
+            runner, ids: plainIDs, logits: logits, vocabSize: vocabSize,
+            capture: [], score: true)
+        let plainNll = nllSummary(plainRun)
+        print("S21 step 8 decode time per token over the last 100 positions " +
+              "of plain p6 (~5.800 tokens of context, test build, no captures): " +
+              "\(plainRun.lateMsPerToken) ms")
+        #expect(plainNll.countAll == plainAll.count)
+        #expect(plainNll.countBeyond == plainBeyond.count)
+        print("S21 step 8 plain p6 NLL all: mean \(plainNll.all) (mlx-lm " +
+              "\(plainAll.meanNll)), top-1 \(plainNll.top1All) (mlx-lm \(plainAll.top1))")
+        print("S21 step 8 plain p6 NLL beyond 2048: mean \(plainNll.beyond) " +
+              "(mlx-lm \(plainBeyond.meanNll)), top-1 \(plainNll.top1Beyond) " +
+              "(mlx-lm \(plainBeyond.top1))")
+        #expect(abs(plainNll.all - plainAll.meanNll) <= 0.02,
+                "plain p6 mean NLL (all) \(plainNll.all) differs from mlx-lm \(plainAll.meanNll) by more than 0.02 nat (C8 p6)")
+        #expect(abs(plainNll.beyond - plainBeyond.meanNll) <= 0.02,
+                "plain p6 mean NLL (beyond 2048) \(plainNll.beyond) differs from mlx-lm \(plainBeyond.meanNll) by more than 0.02 nat (C8 p6)")
+        #expect(plainNll.top1All >= plainAll.top1 - 0.01,
+                "plain p6 top-1 (all) \(plainNll.top1All) is more than 1 point below mlx-lm \(plainAll.top1) (C8 p6)")
+        #expect(plainNll.top1Beyond >= plainBeyond.top1 - 0.01,
+                "plain p6 top-1 (beyond 2048) \(plainNll.top1Beyond) is more than 1 point below mlx-lm \(plainBeyond.top1) (C8 p6)")
 
-        #expect(run2.argmax == run1.argmax,
+        // ---- Run 3: determinism, the first 2.200 tokens of p6 again. ----
+        // 2.200 covers the dense region (≤ 2050), the QSA onset, the golden
+        // QSA position 2100 and two of the captured logit positions.
+        let prefixCount = 2200
+        runner.reset()
+        runner.debugQsaCaptureLayers = [3, 39]
+        runner.debugQsaCapturePositions = Set(positions)
+        runner.debugDenseFlags = denseFlags
+        let prefixCapture = Set(logitCapture.filter { $0 < prefixCount })
+        #expect(!prefixCapture.isEmpty)
+        let run3 = try await runP6Decode(
+            runner, ids: Array(ids.prefix(prefixCount)), logits: logits,
+            vocabSize: vocabSize, capture: prefixCapture, score: false)
+        let prefixPositions = positions.filter { $0 < prefixCount }
+        #expect(prefixPositions == [2100])
+        #expect(runner.tappedQsaSamples.count == 2 * prefixPositions.count)
+        print("S21 step 8 decode time per token over positions 2100..2199 " +
+              "of p6 (test build, run 3): \(run3.lateMsPerToken) ms")
+
+        #expect(run3.argmax == Array(run1.argmax.prefix(prefixCount)),
                 "p6 decode is not deterministic: the top-1 ids differ between runs")
-        #expect(Set(run2.logits.keys) == Set(run1.logits.keys))
-        for (position, row1) in run1.logits {
-            let row2 = try #require(run2.logits[position])
-            #expect(row1 == row2,
+        #expect(Set(run3.logits.keys) == prefixCapture)
+        for (position, row3) in run3.logits {
+            let row1 = try #require(run1.logits[position])
+            #expect(row1 == row3,
                     "p6 decode is not deterministic: logits at position \(position) differ")
         }
-        for position in positions {
+        for position in prefixPositions {
             let sample = try #require(runner.tappedQsaSamples[
                 Qwen4ForwardRunner.Qwen4QsaSampleKey(layer: 3, position: position)])
             #expect(Self.readInt32(sample.blockIds, count: 512) == qsaBlocks1[position],
                     "p6 decode is not deterministic: layer-3 blocks at position \(position) differ")
         }
-        #expect(Array(Self.readUInt32(denseFlags, count: ids.count)) == dense1,
+        #expect(Array(Self.readUInt32(denseFlags, count: prefixCount))
+                    == Array(dense1.prefix(prefixCount)),
                 "p6 decode is not deterministic: the dense flags differ between runs")
+    }
+
+    /// S21 step 9: greedy continuation of p0–p5 (32 tokens, or up to an
+    /// EOS / im_end argmax, the S9 recipe), the loop in the test. C8: identical
+    /// for at least 4 prompts out of 6, every divergence explained as a
+    /// near-tie with the two logits in play. The reference is the mlx-lm FP32
+    /// continuation (`greedy_fp32.json`, S21 step-9 block resolution of
+    /// 2026-12-11): at bf16 the continuation depends on the numerical route
+    /// (mlx-lm itself, one token at a time, matches its own bf16 golden on 2
+    /// of 6 prompts; in FP32 on 3 of 6), while in FP32 the prefill and the
+    /// token-by-token routes agree on all six. The bf16 golden `greedy.json`
+    /// is compared and printed without a threshold. The decoded text of every
+    /// continuation and the decode time per token at short context are
+    /// printed for the report (step 10).
+    @Test("the greedy continuations of p0–p5 match the FP32 mlx-lm reference")
+    func greedyContinuationsMatchGolden() async throws {
+        let env = try makeEnvironment()
+        let runner = env.runner
+        let vocabSize = env.model.config.vocabSize
+        let tokenizerFolder = try #require(Qwen4TestResources.tokenizerFolder)
+        let tokenizer = try await Qwen4Tokenizer.load(from: tokenizerFolder)
+        let logits = try #require(env.device.makeBuffer(
+            length: vocabSize * MemoryLayout<Float16>.size,
+            options: .storageModeShared))
+
+        func fixture(_ name: String) throws -> [String: Any] {
+            let data = try Data(contentsOf: Qwen4TestResources.fixtures
+                .appendingPathComponent("model/\(name).json"))
+            return try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        }
+        let reference = try fixture("greedy_fp32")
+        let bf16Golden = try fixture("greedy")
+        let stopIDs: [Int: String] = [Int(tokenizer.endoftextID): "eos",
+                                      Int(tokenizer.imEndID): "im_end"]
+
+        let clock = ContinuousClock()
+        var generatedSteps = 0
+        var generatedTime = Duration.zero
+        var identicalPrompts = 0
+        var identicalToBF16 = 0
+        for prompt in ["p0", "p1", "p2", "p3", "p4", "p5"] {
+            let entry = try #require(reference[prompt] as? [String: Any])
+            let refTokens = try #require(entry["tokens"] as? [Int])
+            let refStop = try #require(entry["stop"] as? String)
+            let refTop2IDs = try #require(entry["top2_ids"] as? [[Int]])
+            let refTop2Logits = try #require(entry["top2_logits"] as? [[Double]])
+            let routeIndependent = try #require(entry["route_independent"] as? Bool)
+            #expect(routeIndependent)
+            let golden = try #require(bf16Golden[prompt] as? [String: Any])
+            let goldenTokens = try #require(golden["tokens"] as? [Int])
+            let goldenStop = try #require(golden["stop"] as? String)
+            let ids = try promptIDs(prompt)
+            let promptLength = try #require(entry["prompt_len"] as? Int)
+            #expect(ids.count == promptLength)
+
+            runner.reset()
+            for (position, id) in ids.enumerated() {
+                try await runner.produce(token: id, position: position, into: logits)
+            }
+            // The S9 recipe: up to 32 steps; an EOS / im_end argmax stops.
+            var generated: [Int] = []
+            var stop = "length"
+            var diverged = false
+            for step in 0..<32 {
+                let next = Self.scoreLogits(logits, vocabSize: vocabSize,
+                                            target: nil).argmax
+                if !diverged && step < refTop2IDs.count && next != refTop2IDs[step][0] {
+                    diverged = true
+                    let row = Self.readFP16(logits, byteOffset: 0, count: vocabSize)
+                    let expected = refTop2IDs[step][0]
+                    let rank = Self.topIndices(row, k: 50).firstIndex(of: expected)
+                    print("S21 step 9 \(prompt) diverges from FP32 at generated index " +
+                          "\(step): reference \(expected) vs ours \(next); our logits " +
+                          "\(expected): \(row[expected]), \(next): \(row[next]) (gap " +
+                          "\(row[next] - row[expected])); reference top-2 " +
+                          "\(refTop2IDs[step]) logits \(refTop2Logits[step]) (gap " +
+                          "\(refTop2Logits[step][0] - refTop2Logits[step][1])); reference " +
+                          "token rank in ours: \(rank.map { "\($0 + 1)" } ?? ">50")")
+                }
+                if let kind = stopIDs[next] {
+                    stop = kind
+                    break
+                }
+                generated.append(next)
+                if step == 31 { break }
+                let start = clock.now
+                try await runner.produce(token: Int32(next),
+                                         position: ids.count + step, into: logits)
+                generatedTime += clock.now - start
+                generatedSteps += 1
+            }
+            let identical = generated == refTokens && stop == refStop
+            let sameAsBF16 = generated == goldenTokens && stop == goldenStop
+            if identical { identicalPrompts += 1 }
+            if sameAsBF16 { identicalToBF16 += 1 }
+            #expect(identical || diverged)
+            let text = tokenizer.decode(generated.map(Int32.init))
+            print("S21 step 9 \(prompt): identical to FP32 \(identical), to bf16 " +
+                  "golden \(sameAsBF16); \(generated.count) tokens, stop \(stop); " +
+                  "tokens \(generated); text: \(text.debugDescription)")
+            if !identical {
+                print("S21 step 9 \(prompt) FP32 reference text: " +
+                      "\(tokenizer.decode(refTokens.map(Int32.init)).debugDescription)")
+            }
+        }
+        let msPerToken = Double(generatedTime.components.seconds) * 1000
+            + Double(generatedTime.components.attoseconds) / 1e15
+        print("S21 step 9 identical continuations: \(identicalPrompts)/6 to the FP32 " +
+              "reference, \(identicalToBF16)/6 to the bf16 golden (report only)")
+        print("S21 step 9 decode time per token at short context (test build): " +
+              "\(msPerToken / Double(max(generatedSteps, 1))) ms over \(generatedSteps) steps")
+        #expect(identicalPrompts >= 4,
+                "only \(identicalPrompts)/6 greedy continuations identical to the FP32 reference (C8: at least 4)")
     }
 }
