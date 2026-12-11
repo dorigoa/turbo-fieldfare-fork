@@ -30,13 +30,19 @@ public enum ContextAdmission {
         /// only per-position state is the KV cache; for Qwen3.6 it is the
         /// DeltaNet recurrent state plus the short-conv state (3.4).
         public let linearStateBytes: UInt64
+        /// Per-token bytes beyond the KV cache that grow with the context.
+        /// Zero for Gemma and Qwen3.6, whose per-token state is the KV term
+        /// alone; 640 for Qwen4, the FP16 indexer block keys across its ten
+        /// attention layers (10 × 128 × 2 B / 4, 3.4).
+        public let indexerBlockKeyBytesPerToken: UInt64
 
         public init(nonKVRuntimeBytes: UInt64, expertStrideBytes: Int, hostReserveBytes: UInt64,
-                    linearStateBytes: UInt64 = 0) {
+                    linearStateBytes: UInt64 = 0, indexerBlockKeyBytesPerToken: UInt64 = 0) {
             self.nonKVRuntimeBytes = nonKVRuntimeBytes
             self.expertStrideBytes = expertStrideBytes
             self.hostReserveBytes = hostReserveBytes
             self.linearStateBytes = linearStateBytes
+            self.indexerBlockKeyBytesPerToken = indexerBlockKeyBytesPerToken
         }
 
         /// The 4-bit pack. The non-KV figure was measured at 1.75-1.94 GB
@@ -103,14 +109,26 @@ public enum ContextAdmission {
         /// The name the Qwen figures had before S27 measured them.
         public static let qwen36Provisional = qwen36Measured
 
+        /// Qwen4, provisional (S23). The Qwen3.6 figures carry over where the
+        /// architecture does: the same 1,769,472-byte routed expert (3.4), the
+        /// same constant DeltaNet and conv state at 64 MiB, the same 3 GiB
+        /// reserve for the ~566 MB per token cold expert read. The non-KV
+        /// figure is the plan's 2 GiB estimate, not a measurement: S30 replaces
+        /// it with the peak `/usr/bin/time -l` shows. What Qwen4 adds over
+        /// Qwen3.6 is the FP16 indexer block keys, 640 B per token on top of
+        /// the 20,480 B KV term (3.4).
+        public static let qwen4Provisional = ModelFootprint(
+            nonKVRuntimeBytes: 2 << 30,
+            expertStrideBytes: 1_769_472,
+            hostReserveBytes: 3 << 30,
+            linearStateBytes: 64 << 20,
+            indexerBlockKeyBytesPerToken: 640)
+
         public static func forProfile(_ profile: QuantProfile) -> ModelFootprint {
             switch profile {
             case .affine4: affine4Measured
             case .affine8: affine8Measured
-            case .qwen4Affine4:
-                // S20 step 1: Qwen4 has no measured footprint yet; the Qwen3.6
-                // figures are the provisional answer until S23 measures them.
-                qwen36Provisional
+            case .qwen4Affine4: qwen4Provisional
             }
         }
 
@@ -150,13 +168,16 @@ public enum ContextAdmission {
                                         config: ArchConfig = .gemma4_26B_A4B) throws
         -> (config: ArchConfig, footprint: ModelFootprint) {
         let manifest = try ManifestReader.load(directoryURL: directoryURL, expecting: config)
-        let family: ModelFamily
-        if let name = manifest.modelFamily, ModelFamily(rawValue: name) == .qwen35Moe {
-            family = .qwen35Moe
-        } else {
-            family = .gemma4
-        }
-        return (archConfig(forFamily: family), try footprint(of: manifest))
+        return (archConfig(forFamily: Self.family(of: manifest)), try footprint(of: manifest))
+    }
+
+    /// The family a manifest names. Absence means Gemma, the only family the
+    /// pre-Qwen readers knew (C1); `ManifestReader` rejects any other string
+    /// before a manifest loads, so the fallback here only covers a hand-built
+    /// manifest that never reached validation.
+    private static func family(of manifest: Manifest) -> ModelFamily {
+        guard let name = manifest.modelFamily else { return .gemma4 }
+        return ModelFamily(rawValue: name) ?? .gemma4
     }
 
     private static func footprint(of manifest: Manifest) throws -> ModelFootprint {
@@ -164,10 +185,14 @@ public enum ContextAdmission {
             throw ModelError.indexCorrupt(
                 detail: "manifest.quant is required to size the model's memory")
         }
-        if manifest.modelFamily != nil {
+        switch family(of: manifest) {
+        case .gemma4:
+            return ModelFootprint.forProfile(try QuantProfile(manifestQuant: quant))
+        case .qwen35Moe:
             return .qwen36Measured
+        case .qwen4Moe:
+            return .qwen4Provisional
         }
-        return ModelFootprint.forProfile(try QuantProfile(manifestQuant: quant))
     }
 
     /// The 4-bit pack's non-KV footprint; see `ModelFootprint.affine4Measured`.
@@ -228,7 +253,9 @@ public enum ContextAdmission {
     /// What the process is expected to occupy at this context.
     public static func projectedFootprintBytes(config: ArchConfig, maxContext: Int, expertCacheSlots: Int = 16,
                                                footprint: ModelFootprint = .affine4Measured) -> UInt64 {
-        fp16KVBytes(config: config, maxContext: maxContext) + footprint.nonKVRuntimeBytes
+        fp16KVBytes(config: config, maxContext: maxContext)
+            + UInt64(maxContext) * footprint.indexerBlockKeyBytesPerToken
+            + footprint.nonKVRuntimeBytes
             + footprint.linearStateBytes
             + additionalExpertCacheBytes(config: config, slots: expertCacheSlots, footprint: footprint)
     }
