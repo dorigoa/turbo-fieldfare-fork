@@ -83,8 +83,11 @@ public enum Qwen4IndexerRef {
                 set.insert(n * compressRatio + j)
             }
         }
-        for t in (nc * compressRatio)...p {
-            set.insert(t)
+        // The tail {4·nc .. p}: empty when p ≡ 3 (mod 4) (4·nc = p + 1).
+        if nc * compressRatio <= p {
+            for t in (nc * compressRatio)...p {
+                set.insert(t)
+            }
         }
         return set.sorted()
     }
