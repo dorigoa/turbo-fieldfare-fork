@@ -768,4 +768,243 @@ struct Qwen4ForwardRunnerTests {
         #expect(minCosine >= 0.995,
                 "hidden_p0 layer3 minimum cosine \(minCosine) < 0.995 (C8)")
     }
+
+    /// Decode a C7 `logits_last.json` entry (`{"shape": [...], "f16b64":
+    /// base64}`): the complete FP16 logits of one last position.
+    private func goldenF16(_ file: String, _ key: String) throws -> (shape: [Int], f16: [Float]) {
+        let data = try Data(contentsOf: Qwen4TestResources.fixtures
+            .appendingPathComponent("model/\(file).json"))
+        let object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        let entry = try #require(object[key] as? [String: Any])
+        let shape = try #require(entry["shape"] as? [Int])
+        let base64 = try #require(entry["f16b64"] as? String)
+        let bytes = try #require(Data(base64Encoded: base64))
+        let count = bytes.count / MemoryLayout<Float16>.size
+        let floats = bytes.withUnsafeBytes { raw -> [Float] in
+            raw.bindMemory(to: Float16.self).prefix(count).map(Float.init)
+        }
+        return (shape, floats)
+    }
+
+    /// The C7 `logits_topk.json` entry of one prompt: the teacher-forcing
+    /// `positions`, the golden `top_ids` (20 per position) and `top_logits`
+    /// (f32, same order).
+    private func logitsTopKGolden(_ prompt: String) throws
+        -> (positions: [Int], topIds: [[Int]], topLogits: [Float]) {
+        let data = try Data(contentsOf: Qwen4TestResources.fixtures
+            .appendingPathComponent("model/logits_topk.json"))
+        let object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        let entry = try #require(object[prompt] as? [String: Any])
+        let positions = try #require(entry["positions"] as? [Int])
+        let topIds = try #require(entry["top_ids"] as? [[Int]])
+        let logitsEntry = try #require(entry["top_logits"] as? [String: Any])
+        let base64 = try #require(logitsEntry["f32b64"] as? String)
+        let bytes = try #require(Data(base64Encoded: base64))
+        let count = bytes.count / MemoryLayout<Float>.size
+        let floats = bytes.withUnsafeBytes { raw -> [Float] in
+            Array(raw.bindMemory(to: Float.self)[0..<count])
+        }
+        return (positions, topIds, floats)
+    }
+
+    /// The indices of the `k` largest values, descending by value and by
+    /// ascending index on ties (the golden order of `top_ids`).
+    private static func topIndices(_ values: [Float], k: Int) -> [Int] {
+        let order = values.indices.sorted {
+            values[$0] == values[$1] ? $0 < $1 : values[$0] > values[$1]
+        }
+        return Array(order.prefix(k))
+    }
+
+    /// S21 step 7: the full 40-layer model reproduces the `hidden_p0.json`
+    /// golden after the last layer (39) and after the final mixer (C8:
+    /// cosine ≥ 0.99 at both points), and `reset()` starts a new prompt from
+    /// position 0 with the taps cleared.
+    @Test("the full-model hidden states match the hidden_p0 golden")
+    func fullModelHiddenMatchesGolden() async throws {
+        let env = try makeEnvironment()
+        let runner = env.runner
+        let numLayers = env.model.config.numLayers
+        #expect(runner.implementedLayerCount == numLayers)
+        let ids = try promptIDs("p0")
+        #expect(ids.count == 5)
+        let logits = try #require(env.device.makeBuffer(
+            length: env.model.config.vocabSize * MemoryLayout<Float16>.size,
+            options: .storageModeShared))
+
+        runner.debugHiddenTap = Qwen4ForwardRunner.HiddenTap(
+            points: [.afterLayer(numLayers - 1), .afterFinalMixer],
+            rows: ids.count)
+        for (position, id) in ids.enumerated() {
+            try await runner.produce(token: id, position: position, into: logits)
+        }
+        #expect(runner.continuationPosition == ids.count)
+        #expect(runner.tappedHiddenCount == ids.count)
+
+        // `layer39`: the FP32 hyper-connection stream `H` after the last
+        // layer (C8: cosine ≥ 0.99).
+        let hWidth = runner.hWidth
+        let layerTapped = try #require(
+            runner.tappedHidden[.afterLayer(numLayers - 1)])
+        let (layerShape, layerGolden) = try golden("hidden_p0", "layer39")
+        #expect(layerShape == [ids.count, hWidth])
+        let hRowBytes = hWidth * MemoryLayout<Float32>.size
+        var minLayerCosine = 2.0
+        var layerCosines: [Double] = []
+        for row in 0..<ids.count {
+            let actual = Self.readFP32(layerTapped, byteOffset: row * hRowBytes,
+                                       count: hWidth)
+            let expected = Array(
+                layerGolden[(row * hWidth)..<(row + 1) * hWidth])
+            let value = cosine(actual, expected)
+            layerCosines.append(value)
+            minLayerCosine = min(minLayerCosine, value)
+        }
+        print("S21 step 7 hidden_p0 layer39 per-row cosine: \(layerCosines)")
+        print("S21 step 7 hidden_p0 layer39 minimum cosine: \(minLayerCosine)")
+        #expect(minLayerCosine >= 0.99,
+                "hidden_p0 layer39 minimum cosine \(minLayerCosine) < 0.99 (C8)")
+
+        // `mixer`: the FP16 final-mixer output `x` before the lm_head
+        // (C8: cosine ≥ 0.99).
+        let hiddenSize = env.model.config.hiddenSize
+        let mixerTapped = try #require(runner.tappedHidden[.afterFinalMixer])
+        let (mixerShape, mixerGolden) = try golden("hidden_p0", "mixer")
+        #expect(mixerShape == [ids.count, hiddenSize])
+        let mixRowBytes = hiddenSize * MemoryLayout<Float16>.size
+        var minMixerCosine = 2.0
+        var mixerCosines: [Double] = []
+        for row in 0..<ids.count {
+            let actual = Self.readFP16(mixerTapped, byteOffset: row * mixRowBytes,
+                                       count: hiddenSize)
+            let expected = Array(
+                mixerGolden[(row * hiddenSize)..<(row + 1) * hiddenSize])
+            let value = cosine(actual, expected)
+            mixerCosines.append(value)
+            minMixerCosine = min(minMixerCosine, value)
+        }
+        print("S21 step 7 hidden_p0 mixer per-row cosine: \(mixerCosines)")
+        print("S21 step 7 hidden_p0 mixer minimum cosine: \(minMixerCosine)")
+        #expect(minMixerCosine >= 0.99,
+                "hidden_p0 mixer minimum cosine \(minMixerCosine) < 0.99 (C8)")
+
+        // reset() starts a new prompt: position 0, taps cleared (step 7).
+        runner.reset()
+        #expect(runner.continuationPosition == 0)
+        #expect(runner.tappedHidden.isEmpty)
+        #expect(runner.tappedHiddenCount == 0)
+    }
+
+    /// S21 step 7: teacher-forced logits over all positions of p0–p5 against
+    /// `logits_topk.json` (C8: the top-1 id is identical in ≥ 98% of the
+    /// positions). Every prompt starts from `reset()`, which also proves the
+    /// step-7 reset for a new prompt.
+    @Test("the full-model top-20 logits match the logits_topk golden")
+    func fullModelTopKLogitsMatchGolden() async throws {
+        let env = try makeEnvironment()
+        let runner = env.runner
+        let vocabSize = env.model.config.vocabSize
+        let logits = try #require(env.device.makeBuffer(
+            length: vocabSize * MemoryLayout<Float16>.size,
+            options: .storageModeShared))
+
+        var totalPositions = 0
+        var top1Matches = 0
+        var overlapSum = 0
+        for prompt in ["p0", "p1", "p2", "p3", "p4", "p5"] {
+            runner.reset()
+            #expect(runner.continuationPosition == 0)
+            let ids = try promptIDs(prompt)
+            let goldenTop = try logitsTopKGolden(prompt)
+            #expect(goldenTop.positions == Array(0..<ids.count))
+            #expect(goldenTop.topIds.count == ids.count)
+            var promptMatches = 0
+            for (position, id) in ids.enumerated() {
+                try await runner.produce(token: id, position: position, into: logits)
+                let actual = Self.readFP16(logits, byteOffset: 0, count: vocabSize)
+                let top = Self.topIndices(actual, k: 20)
+                let expected = goldenTop.topIds[position]
+                let expectedLogits = Array(
+                    goldenTop.topLogits[(position * 20)..<(position + 1) * 20])
+                #expect(expected.count == 20)
+                if top.first == expected.first {
+                    top1Matches += 1
+                    promptMatches += 1
+                } else {
+                    // Diagnostic: is the golden top-1 a near-tie or a bf16
+                    // tie (equal golden logits), and where did it land for us?
+                    let goldenTop1 = expected[0]
+                    let goldenTop2 = expected[1]
+                    let gap = expectedLogits[0] - expectedLogits[1]
+                    let goldenTop1Rank = top.firstIndex(of: goldenTop1) ?? -1
+                    print("S21 step 7 top-1 mismatch \(prompt) pos \(position): " +
+                          "golden \(goldenTop1) (\(expectedLogits[0])) vs " +
+                          "\(goldenTop2) (\(expectedLogits[1])), gap \(gap); " +
+                          "ours \(top[0]) (\(actual[top[0]])) vs " +
+                          "\(top[1]) (\(actual[top[1]])); " +
+                          "golden top-1 rank in ours: \(goldenTop1Rank + 1)")
+                }
+                overlapSum += Set(top).intersection(Set(expected)).count
+                totalPositions += 1
+            }
+            print("S21 step 7 \(prompt) top-1: \(promptMatches)/\(ids.count)")
+        }
+        let top1Rate = Double(top1Matches) / Double(totalPositions)
+        let meanOverlap = Double(overlapSum) / Double(totalPositions) / 20.0
+        print("S21 step 7 top-1 rate over p0–p5: \(top1Rate) " +
+              "(\(top1Matches)/\(totalPositions)), mean top-20 overlap: \(meanOverlap)")
+        #expect(top1Rate >= 0.98,
+                "top-1 rate \(top1Rate) < 0.98 over p0–p5 (C8)")
+    }
+
+    /// S21 step 7: the complete last-position logits of p0 and p1 against
+    /// `logits_last.json` (C8: cosine ≥ 0.999).
+    @Test("the full-model last logits match the logits_last golden")
+    func fullModelLastLogitsMatchGolden() async throws {
+        let env = try makeEnvironment()
+        let runner = env.runner
+        let vocabSize = env.model.config.vocabSize
+        let logits = try #require(env.device.makeBuffer(
+            length: vocabSize * MemoryLayout<Float16>.size,
+            options: .storageModeShared))
+
+        for prompt in ["p0", "p1"] {
+            runner.reset()
+            let ids = try promptIDs(prompt)
+            for (position, id) in ids.enumerated() {
+                try await runner.produce(token: id, position: position, into: logits)
+            }
+            #expect(runner.continuationPosition == ids.count)
+            let actual = Self.readFP16(logits, byteOffset: 0, count: vocabSize)
+            let (shape, expected) = try goldenF16("logits_last", prompt)
+            #expect(shape == [vocabSize])
+            let value = cosine(actual, expected)
+            // Diagnostic: relative L2 error and the golden top-20 table
+            // (golden logit vs ours at the same id).
+            var diffNorm = 0.0
+            var goldenNorm = 0.0
+            for index in 0..<vocabSize {
+                diffNorm += Double(actual[index] - expected[index])
+                    * Double(actual[index] - expected[index])
+                goldenNorm += Double(expected[index]) * Double(expected[index])
+            }
+            let relativeL2 = sqrt(diffNorm / goldenNorm)
+            let goldenTop = try logitsTopKGolden(prompt)
+            let lastPosition = ids.count - 1
+            let topIds = goldenTop.topIds[lastPosition]
+            let topLogits = Array(
+                goldenTop.topLogits[(lastPosition * 20)..<(lastPosition + 1) * 20])
+            var table: [String] = []
+            for rank in 0..<5 {
+                let tokenId = topIds[rank]
+                table.append("\(tokenId): golden \(topLogits[rank]) " +
+                             "ours \(actual[tokenId])")
+            }
+            print("S21 step 7 logits_last \(prompt) cosine: \(value), " +
+                  "relative L2: \(relativeL2)")
+            print("S21 step 7 logits_last \(prompt) golden top-5: \(table)")
+            #expect(value >= 0.999,
+                    "logits_last \(prompt) cosine \(value) < 0.999 (C8)")
+        }
+    }
 }

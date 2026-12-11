@@ -43,9 +43,9 @@ final class Qwen4ForwardRunner: LogitProducer,
     /// `2 · keyHeads · keyDim + valueDim`: the qkv conv channel count.
     let qkvChannels: Int
 
-    /// The number of leading layers `produce` runs (step 6: layers 0–3, the
-    /// linear layers 0–2 with the PLE on layer 1 and the first attention
-    /// layer 3). Step 7 runs all `cfg.numLayers`.
+    /// The number of layers `produce` runs: all `cfg.numLayers` (step 7). The
+    /// linear layers carry the PLE on `qwen4.pleLayer`, the attention layers
+    /// are the ones with `fullAttentionLayerMask != 0`.
     let implementedLayerCount: Int
 
     /// The indexer decode split (S17): `indexerSlices` slices of
@@ -366,10 +366,8 @@ final class Qwen4ForwardRunner: LogitProducer,
         self.valueDim = qwen4.linearNumValueHeads * qwen4.linearValueHeadDim
         self.qkvChannels = 2 * qwen4.linearNumKeyHeads * qwen4.linearKeyHeadDim
             + self.valueDim
-        // Step 6 implements the layers 0–3: the linear layers 0–2 (PLE on
-        // layer 1) and the first attention layer 3; step 7 runs all
-        // `cfg.numLayers`.
-        self.implementedLayerCount = 4
+        // Step 7: the full model, all `cfg.numLayers` layers.
+        self.implementedLayerCount = cfg.numLayers
         // The indexer decode split covers the largest `nc` of `maxContext`
         // (S17): `(maxContext − 1 + 1) / compressRatio` blocks in slices of
         // `Qwen4Indexer.topK`.
@@ -794,12 +792,12 @@ final class Qwen4ForwardRunner: LogitProducer,
             e: embeddedBuffer, H: hBuffer,
             sliceDim: UInt32(hiddenSize), hcCount: hcCount, tokens: 1)
 
-        // Layer loop (S21 steps 5–7). Step 6 runs the layers 0–3: the linear
-        // layers 0–2 (PLE on layer 1, Gated DeltaNet) and the first
-        // attention layer 3 (QSA indexer + sparse attention). Each layer is
-        // the attention GR + mixer + inject, then the MLP GR + MoE + inject.
-        // Step 7 runs all `cfg.numLayers`. A debug run stops right after a
-        // layer so its work buffers survive for `tappedInternals`.
+        // Layer loop (S21 steps 5–7): all `cfg.numLayers` layers. The linear
+        // layers run Gated DeltaNet (PLE on `qwen4.pleLayer`), the attention
+        // layers run the QSA indexer + sparse attention. Each layer is the
+        // attention GR + mixer + inject, then the MLP GR + MoE + inject. A
+        // debug run stops right after a layer so its work buffers survive for
+        // `tappedInternals`.
         for layer in 0..<implementedLayerCount {
             if layer == qwen4.pleLayer {
                 // The PLE reads its n-gram rows from the cache history before
