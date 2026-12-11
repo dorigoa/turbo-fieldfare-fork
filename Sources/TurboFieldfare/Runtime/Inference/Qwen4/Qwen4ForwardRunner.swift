@@ -9,10 +9,10 @@ import Metal
 /// step 4 the layer-0 MLP GR and MoE block; step 5 the PLE and the layer
 /// loop; step 6 the full-attention layers with the QSA indexer (layers 0–3).
 /// Step 7 runs all `cfg.numLayers`. S22 adds `prefillChunked`: the forward
-/// pass over `T` rows at a time (the linear layers, the MoE and — since
-/// step 3 — the PLE on the whole chunk; the attention still runs one row at
-/// a time until step 4), in chunks of
-/// `min(config.chunkTokens, maxPrefillChunkTokens)`.
+/// pass over `T` rows at a time (the linear layers and the MoE since step 2,
+/// the PLE since step 3, the attention projections, the KV write and the
+/// QSA indexer since step 4, with the sparse attention dispatched one query
+/// at a time), in chunks of `min(config.chunkTokens, maxPrefillChunkTokens)`.
 ///
 /// `@unchecked Sendable` like `QwenHybridForwardRunner`: the Metal objects
 /// are thread-safe for encoding and the debug taps are test-only
@@ -258,53 +258,61 @@ final class Qwen4ForwardRunner: LogitProducer,
     // `Qwen4Attention` contract (3.2 / C4): 16 query heads, 2 KV heads,
     // headDim 256.
 
-    /// Absolute decode position, UInt32 [1]: written on the CPU per
-    /// `produce` and read by the RoPE, indexer and attention kernels.
+    /// Absolute position of every chunk row, UInt32 [chunkRows]: written
+    /// on the CPU per `produce` (row 0) and per prefill chunk (all rows)
+    /// and read by the RoPE, indexer and attention kernels.
     let positionsBuffer: MTLBuffer
-    /// q_proj output `qg`, FP16 [queryHeads · 2 · headDim].
+    /// q_proj output `qg`, FP16 [chunkRows][queryHeads · 2 · headDim].
     let attnQGBuffer: MTLBuffer
-    /// Split query (pre-norm), FP16 [queryHeads · headDim].
+    /// Split query (pre-norm), FP16 [chunkRows][queryHeads · headDim].
     let attnQBuffer: MTLBuffer
-    /// Split gate, FP16 [queryHeads · headDim] (golden `gate`).
+    /// Split gate, FP16 [chunkRows][queryHeads · headDim] (golden `gate`).
     let attnGateBuffer: MTLBuffer
-    /// k_proj output (pre-norm), FP16 [kvHeads · headDim].
+    /// k_proj output (pre-norm), FP16 [chunkRows][kvHeads · headDim].
     let attnKBuffer: MTLBuffer
-    /// v_proj output, FP16 [kvHeads · headDim] (golden `v`).
+    /// v_proj output, FP16 [chunkRows][kvHeads · headDim] (golden `v`).
     let attnVBuffer: MTLBuffer
-    /// Normed q, FP16 [queryHeads · headDim]; the precise RoPE rewrites it
-    /// in place (golden `q_rope`; the pre-RoPE value is the snapshot below).
+    /// Normed q, FP16 [chunkRows][queryHeads · headDim]; the precise RoPE
+    /// rewrites it in place (golden `q_rope`; the pre-RoPE value is the
+    /// snapshot below).
     let attnQNormedBuffer: MTLBuffer
-    /// Normed k, FP16 [kvHeads · headDim]; the precise RoPE rewrites it in
-    /// place (golden `k_rope`).
+    /// Normed k, FP16 [chunkRows][kvHeads · headDim]; the precise RoPE
+    /// rewrites it in place (golden `k_rope`).
     let attnKNormedBuffer: MTLBuffer
-    /// Attention output (pre-gate), FP16 [queryHeads · headDim] (golden
-    /// `attn_out`).
+    /// Attention output (pre-gate), FP16 [chunkRows][queryHeads · headDim]
+    /// (golden `attn_out`).
     let attnOutBuffer: MTLBuffer
-    /// Gated attention output `attn · sigmoid(gate)`, FP16 [queryHeads ·
-    /// headDim] (golden `gated`).
+    /// Gated attention output `attn · sigmoid(gate)`, FP16 [chunkRows]
+    /// [queryHeads · headDim] (golden `gated`).
     let attnGatedBuffer: MTLBuffer
     /// Test-only: normed pre-RoPE q (golden `q`), blit before the RoPE.
+    /// Decode-only, one row.
     let attnQPreRopeSnapshotBuffer: MTLBuffer
     /// Test-only: normed pre-RoPE k (golden `k`), blit before the RoPE.
+    /// Decode-only, one row.
     let attnKPreRopeSnapshotBuffer: MTLBuffer
 
-    // Indexer work buffers (step 6, S17).
+    // Indexer work buffers (step 6, S17; S22 step 4: one row per chunk
+    // token).
 
-    /// Indexer projection output `u`, FP16 [4 · 128 + 128] (the golden
-    /// `idx_kraw` is the trailing 128 elements).
+    /// Indexer projection output `u`, FP16 [chunkRows][4 · 128 + 128] (the
+    /// golden `idx_kraw` is the trailing 128 elements).
     let idxUBuffer: MTLBuffer
-    /// Indexer query `q_idx`, FP32 [4 · 128] (golden `idx_q`, post-norm and
-    /// RoPE).
+    /// Indexer query `q_idx`, FP32 [chunkRows][4 · 128] (golden `idx_q`,
+    /// post-norm and RoPE).
     let idxQBuffer: MTLBuffer
-    /// Per-(query, slice) candidate scores, FP32 [indexerSlices · 512].
+    /// Per-(query, slice) candidate scores, FP32 [chunkRows]
+    /// [indexerSlices · 512].
     let idxCandScoreBuffer: MTLBuffer
-    /// Per-(query, slice) candidate block ids, UInt32 [indexerSlices · 512].
+    /// Per-(query, slice) candidate block ids, UInt32 [chunkRows]
+    /// [indexerSlices · 512].
     let idxCandIdBuffer: MTLBuffer
-    /// Per-(query, slice) candidate counts, UInt32 [indexerSlices].
+    /// Per-(query, slice) candidate counts, UInt32 [chunkRows]
+    /// [indexerSlices].
     let idxCandCountBuffer: MTLBuffer
-    /// Merged block selection, Int32 [512].
+    /// Merged block selection, Int32 [chunkRows][512].
     let idxBlockIdsBuffer: MTLBuffer
-    /// Merged dense flag, UInt32 [1].
+    /// Merged dense flag, UInt32 [chunkRows].
     let idxDenseBuffer: MTLBuffer
     /// The indexer RMSNorm weights of every attention layer, converted from
     /// the stored BF16 to the FP32 the S17 kernels read (128 elements each).
@@ -668,39 +676,43 @@ final class Qwen4ForwardRunner: LogitProducer,
         let headDim = Qwen4Attention.headDim
         let queryRowDim = queryHeads * headDim
         let kvRowDim = kvHeads * headDim
-        // S22: one position per chunk row; the per-row attention of the
-        // chunked prefill reads its own slot (no CPU write race between
-        // rows), decode keeps slot 0.
+        // S22 steps 2–4: one row per chunk token (decode uses row 0).
+        // The step-2 hybrid wrote the attention row by row into one
+        // position slot; the step-4 `T`-query path writes one position
+        // and one row of every attention and indexer buffer per token.
         self.positionsBuffer = try Self.makeWorkBuffer(
             device: context.device, elementCount: chunkRows,
             element: UInt32.self, name: "qwen4Positions")
         self.attnQGBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: queryHeads * 2 * headDim,
+            device: context.device,
+            elementCount: queryHeads * 2 * headDim * chunkRows,
             element: Float16.self, name: "qwen4AttnQG")
         self.attnQBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: queryRowDim,
+            device: context.device, elementCount: queryRowDim * chunkRows,
             element: Float16.self, name: "qwen4AttnQ")
         self.attnGateBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: queryRowDim,
+            device: context.device, elementCount: queryRowDim * chunkRows,
             element: Float16.self, name: "qwen4AttnGate")
         self.attnKBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: kvRowDim,
+            device: context.device, elementCount: kvRowDim * chunkRows,
             element: Float16.self, name: "qwen4AttnK")
         self.attnVBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: kvRowDim,
+            device: context.device, elementCount: kvRowDim * chunkRows,
             element: Float16.self, name: "qwen4AttnV")
         self.attnQNormedBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: queryRowDim,
+            device: context.device, elementCount: queryRowDim * chunkRows,
             element: Float16.self, name: "qwen4AttnQNormed")
         self.attnKNormedBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: kvRowDim,
+            device: context.device, elementCount: kvRowDim * chunkRows,
             element: Float16.self, name: "qwen4AttnKNormed")
         self.attnOutBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: queryRowDim,
+            device: context.device, elementCount: queryRowDim * chunkRows,
             element: Float16.self, name: "qwen4AttnOut")
         self.attnGatedBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: queryRowDim,
+            device: context.device, elementCount: queryRowDim * chunkRows,
             element: Float16.self, name: "qwen4AttnGated")
+        // The pre-RoPE snapshots are test-only and decode-only (the
+        // internals golden reads one row), so they stay one row.
         self.attnQPreRopeSnapshotBuffer = try Self.makeWorkBuffer(
             device: context.device, elementCount: queryRowDim,
             element: Float16.self, name: "qwen4AttnQPreRopeSnapshot")
@@ -708,31 +720,35 @@ final class Qwen4ForwardRunner: LogitProducer,
             device: context.device, elementCount: kvRowDim,
             element: Float16.self, name: "qwen4AttnKPreRopeSnapshot")
 
-        // Indexer block (step 6, S17).
+        // Indexer block (step 6, S17; S22 step 4: one row per chunk
+        // token, the merged buffers `[T]`/`[T][512]`, the candidate
+        // buffers `[T][indexerSlices][512]` and `[T][indexerSlices]`).
         let indexerU = (qwen4.indexerHeads + 1) * qwen4.indexerHeadDim
         self.idxUBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: indexerU,
+            device: context.device, elementCount: indexerU * chunkRows,
             element: Float16.self, name: "qwen4IndexerU")
         self.idxQBuffer = try Self.makeWorkBuffer(
             device: context.device,
-            elementCount: qwen4.indexerHeads * qwen4.indexerHeadDim,
+            elementCount: qwen4.indexerHeads * qwen4.indexerHeadDim
+                * chunkRows,
             element: Float32.self, name: "qwen4IndexerQ")
         self.idxCandScoreBuffer = try Self.makeWorkBuffer(
             device: context.device,
-            elementCount: indexerSlices * Qwen4Indexer.topK,
+            elementCount: chunkRows * indexerSlices * Qwen4Indexer.topK,
             element: Float32.self, name: "qwen4IndexerCandScore")
         self.idxCandIdBuffer = try Self.makeWorkBuffer(
             device: context.device,
-            elementCount: indexerSlices * Qwen4Indexer.topK,
+            elementCount: chunkRows * indexerSlices * Qwen4Indexer.topK,
             element: UInt32.self, name: "qwen4IndexerCandId")
         self.idxCandCountBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: indexerSlices,
+            device: context.device, elementCount: chunkRows * indexerSlices,
             element: UInt32.self, name: "qwen4IndexerCandCount")
         self.idxBlockIdsBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: Qwen4Indexer.topK,
+            device: context.device,
+            elementCount: Qwen4Indexer.topK * chunkRows,
             element: Int32.self, name: "qwen4IndexerBlockIds")
         self.idxDenseBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: 1,
+            device: context.device, elementCount: chunkRows,
             element: UInt32.self, name: "qwen4IndexerDense")
 
         // The S17 indexer kernels read FP32 norm weights; the checkpoint
@@ -1990,7 +2006,6 @@ final class Qwen4ForwardRunner: LogitProducer,
         let rows = span.tokenCount
         var commandBuffer = try makeCommandBuffer()
         let rowBytes = hiddenSize * MemoryLayout<Float16>.size
-        let hRowBytes = hWidth * MemoryLayout<Float32>.size
 
         // Embedding: 4-bit affine lookup of each row (3.5), no post-embedding
         // scale (`outScale: 1`), into the first `rows` rows.
@@ -2015,8 +2030,7 @@ final class Qwen4ForwardRunner: LogitProducer,
 
         // Layer loop (3.5): the PLE on `qwen4.pleLayer`, the linear
         // (Gated DeltaNet) mixer or the full-attention mixer, each followed
-        // by the MoE block, all on the full `T`-row path (S22 steps 2–3).
-        // Step 4 replaces the attention hybrid with the `T`-query path.
+        // by the MoE block, all on the full `T`-row path (S22 steps 2–4).
         for layer in 0..<implementedLayerCount {
             if layer == qwen4.pleLayer {
                 try runPLEChunk(commandBuffer: commandBuffer, layer: layer,
@@ -2024,15 +2038,11 @@ final class Qwen4ForwardRunner: LogitProducer,
                                 tokenOffset: span.tokenOffset)
             }
             if cfg.fullAttentionLayerMask[layer] != 0 {
-                // Hybrid (step 2): the attention runs one row at a time on
-                // the chunk's `H` rows (step 4 brings the `T`-query path).
-                for t in 0..<rows {
-                    try runAttentionLayer(
-                        commandBuffer: commandBuffer, layer: layer,
-                        position: span.startPosition + t,
-                        hOffset: t * hRowBytes,
-                        positionsOffset: t * MemoryLayout<UInt32>.size)
-                }
+                // Step 4: the `T`-query attention and QSA path over the
+                // chunk's rows.
+                try runAttentionLayerPrefill(
+                    commandBuffer: commandBuffer, layer: layer,
+                    rows: rows, startPosition: span.startPosition)
             } else {
                 try runLinearLayerMixerPrefill(commandBuffer: commandBuffer,
                                                layer: layer, rows: rows)
@@ -2161,6 +2171,251 @@ final class Qwen4ForwardRunner: LogitProducer,
         hc.encodeMix(
             commandBuffer: commandBuffer,
             g: grUpBuffer, n: grNormBuffer, x: grOutputBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount, tokens: rows)
+    }
+
+    /// One attention layer's mixer over the chunk's `rows` (3.5, S22 step
+    /// 4): the decode path (`runAttentionLayer`) with `tokens: rows` /
+    /// `rows:` / `queries: rows` and the `T`-query indexer and sparse
+    /// attention. The 4-bit projections run one GEMV per row —
+    /// bit-identical to the decode path (the step-2 deviation). The KV
+    /// write lands at the chunk's absolute positions before the indexer
+    /// and the attention read them; the indexer `prepare` carries the raw
+    /// -key queue chain across the chunk's tokens in one dispatch and
+    /// writes the completed block keys at their absolute indices, so the
+    /// selection of every query sees exactly the state the decode at that
+    /// position would see.
+    private func runAttentionLayerPrefill(commandBuffer: MTLCommandBuffer,
+                                          layer: Int, rows: Int,
+                                          startPosition: Int) throws {
+        precondition(cfg.fullAttentionLayerMask[layer] != 0,
+                     "layer \(layer) is a linear layer")
+        guard let kvSlot = cache.attentionSlot[layer],
+              let queueOffset = cache.rawKeyQueueByteOffset(layer: layer),
+              let qNormWeights = indexerQNormWeights[layer],
+              let kNormWeights = indexerKNormWeights[layer] else {
+            preconditionFailure("attention layer \(layer) has no cache slot")
+        }
+        let epsilon = Float(qwen4.rmsNormEps)
+        let queryHeads = Qwen4Attention.queryHeads
+        let kvHeads = Qwen4Attention.kvHeads
+        let headDim = Qwen4Attention.headDim
+        let queryRowDim = queryHeads * headDim
+        let kvRowDim = kvHeads * headDim
+
+        try runAttentionGRPrefill(commandBuffer: commandBuffer, layer: layer,
+                                  rows: rows)
+
+        // The absolute position of every chunk row, in one CPU write
+        // before the encodes (the GPU reads are ordered behind it; the
+        // decode hybrid wrote one slot per row instead).
+        let positions = positionsBuffer.contents()
+            .assumingMemoryBound(to: UInt32.self)
+        for t in 0..<rows {
+            positions[t] = UInt32(startPosition + t)
+        }
+
+        // q/k/v projections of the GR output `x`, one GEMV per row.
+        let qProj = try model.qwen4QProj(layer: layer)
+        let kProj = try model.qwen4KProj(layer: layer)
+        let vProj = try model.qwen4VProj(layer: layer)
+        let xRowBytes = hiddenSize * MemoryLayout<Float16>.size
+        let qgRowBytes = queryHeads * 2 * headDim * MemoryLayout<Float16>.size
+        let kvRowBytes = kvRowDim * MemoryLayout<Float16>.size
+        for t in 0..<rows {
+            gemv4.encode(
+                commandBuffer: commandBuffer,
+                weights: qProj.buffer, weightsOffset: Int(qProj.offset),
+                scales: qProj.buffer, scalesOffset: Int(qProj.scaleOffset),
+                biases: qProj.buffer, biasesOffset: Int(qProj.biasOffset),
+                x: grOutputBuffer, xOffset: t * xRowBytes,
+                y: attnQGBuffer, yOffset: t * qgRowBytes,
+                m: UInt32(queryHeads * 2 * headDim), n: UInt32(hiddenSize))
+            gemv4.encode(
+                commandBuffer: commandBuffer,
+                weights: kProj.buffer, weightsOffset: Int(kProj.offset),
+                scales: kProj.buffer, scalesOffset: Int(kProj.scaleOffset),
+                biases: kProj.buffer, biasesOffset: Int(kProj.biasOffset),
+                x: grOutputBuffer, xOffset: t * xRowBytes,
+                y: attnKBuffer, yOffset: t * kvRowBytes,
+                m: UInt32(kvRowDim), n: UInt32(hiddenSize))
+            gemv4.encode(
+                commandBuffer: commandBuffer,
+                weights: vProj.buffer, weightsOffset: Int(vProj.offset),
+                scales: vProj.buffer, scalesOffset: Int(vProj.scaleOffset),
+                biases: vProj.buffer, biasesOffset: Int(vProj.biasOffset),
+                x: grOutputBuffer, xOffset: t * xRowBytes,
+                y: attnVBuffer, yOffset: t * kvRowBytes,
+                m: UInt32(kvRowDim), n: UInt32(hiddenSize))
+        }
+        // Per head the q_proj rows are [query 256][gate 256]: split them.
+        qwenAttn.encodeSplitQG(
+            commandBuffer: commandBuffer,
+            qg: attnQGBuffer, q: attnQBuffer, gate: attnGateBuffer,
+            queryHeads: queryHeads, headDim: headDim, rows: rows)
+        let qNorm = try model.qwen4QNorm(layer: layer)
+        qwenNorms.encodePerHead(
+            commandBuffer: commandBuffer,
+            x: attnQBuffer,
+            weight: qNorm.buffer, weightOffset: Int(qNorm.offset),
+            out: attnQNormedBuffer,
+            headDim: UInt32(headDim), numHeads: queryHeads, rows: rows,
+            eps: epsilon, mode: .plain)
+        let kNorm = try model.qwen4KNorm(layer: layer)
+        qwenNorms.encodePerHead(
+            commandBuffer: commandBuffer,
+            x: attnKBuffer,
+            weight: kNorm.buffer, weightOffset: Int(kNorm.offset),
+            out: attnKNormedBuffer,
+            headDim: UInt32(headDim), numHeads: kvHeads, rows: rows,
+            eps: epsilon, mode: .plain)
+
+        // Precise RoPE64 in place on the rotated q/k (3.5): the first 64
+        // dimensions at the chunk's absolute positions.
+        rope.encodePrecise(
+            commandBuffer: commandBuffer,
+            x: attnQNormedBuffer, positions: positionsBuffer,
+            invFreq: invFreqBuffer,
+            headDim: UInt32(headDim), numHeads: queryHeads, rows: rows)
+        rope.encodePrecise(
+            commandBuffer: commandBuffer,
+            x: attnKNormedBuffer, positions: positionsBuffer,
+            invFreq: invFreqBuffer,
+            headDim: UInt32(headDim), numHeads: kvHeads, rows: rows)
+
+        // KV write at the chunk's absolute positions.
+        qwenAttn.encodeKVWrite(
+            commandBuffer: commandBuffer,
+            k: attnKNormedBuffer, v: attnVBuffer,
+            kvK: cache.kBuffers[kvSlot], kvV: cache.vBuffers[kvSlot],
+            rows: rows, kvHeads: kvHeads, headDim: headDim,
+            kvStart: UInt32(startPosition), posStride: kvRowDim,
+            headStride: headDim)
+
+        // QSA indexer (S17) over the chunk's `rows` queries: the u
+        // projection (one GEMV per row), the prepare chain (the raw-key
+        // queue and the block keys live in the cache), the slice
+        // selection and the global merge, exactly as the decode with
+        // `queries: rows` instead of 1.
+        let indexProj = try model.qwen4IndexerIndexQKProj(layer: layer)
+        let uRowBytes = (qwen4.indexerHeads + 1) * qwen4.indexerHeadDim
+            * MemoryLayout<Float16>.size
+        for t in 0..<rows {
+            gemv4.encode(
+                commandBuffer: commandBuffer,
+                weights: indexProj.buffer, weightsOffset: Int(indexProj.offset),
+                scales: indexProj.buffer, scalesOffset: Int(indexProj.scaleOffset),
+                biases: indexProj.buffer, biasesOffset: Int(indexProj.biasOffset),
+                x: grOutputBuffer, xOffset: t * xRowBytes,
+                y: idxUBuffer, yOffset: t * uRowBytes,
+                m: UInt32((qwen4.indexerHeads + 1) * qwen4.indexerHeadDim),
+                n: UInt32(hiddenSize))
+        }
+        indexer.encodePrepare(
+            commandBuffer: commandBuffer,
+            u: idxUBuffer, positions: positionsBuffer,
+            invFreq: invFreqBuffer,
+            qWeight: qNormWeights, qWeightOffset: 0,
+            kWeight: kNormWeights, kWeightOffset: 0,
+            qIdx: idxQBuffer,
+            queue: cache.rawKeyQueueBuffer, queueOffset: queueOffset,
+            blockKeys: cache.blockKeyBuffers[kvSlot], blockKeysOffset: 0,
+            tokens: rows)
+        indexer.encodeSelect(
+            commandBuffer: commandBuffer,
+            qIdx: idxQBuffer,
+            blockKeys: cache.blockKeyBuffers[kvSlot],
+            positions: positionsBuffer,
+            candScore: idxCandScoreBuffer, candId: idxCandIdBuffer,
+            candCount: idxCandCountBuffer,
+            queries: rows, numSlices: indexerSlices,
+            blocksPerSlice: Qwen4Indexer.topK)
+        indexer.encodeMerge(
+            commandBuffer: commandBuffer,
+            candScore: idxCandScoreBuffer, candId: idxCandIdBuffer,
+            candCount: idxCandCountBuffer, positions: positionsBuffer,
+            blockIds: idxBlockIdsBuffer, dense: idxDenseBuffer,
+            queries: rows, numSlices: indexerSlices)
+
+        // Test-only (step 4): capture the QSA selection of the captured
+        // layers at the captured positions that fall in this chunk. The
+        // blit reads the row `position − startPosition` of the merged
+        // buffers, in the same command buffer as the merge (the indexer
+        // work buffers are reused by the next layer).
+        if debugQsaCaptureLayers.contains(layer) {
+            for position in debugQsaCapturePositions.sorted() {
+                let row = position - startPosition
+                if row >= 0, row < rows {
+                    recordQsaSample(layer: layer, position: position,
+                                    row: row, in: commandBuffer)
+                }
+            }
+        }
+
+        // Sparse attention over the selected positions (dense causal under
+        // the budget, the 512 chosen blocks above it): the rotated q reads
+        // the KV cache at absolute positions, the output lands pre-gate in
+        // `attnOutBuffer`.
+        //
+        // S22 step 4 deviation (reported): the dispatch runs one query per
+        // call (`queryTokens: 1`, the decode split of positions) instead
+        // of the kernel's single-chunk multi-query path (`queryTokens:
+        // rows`). The multi-query path is correct (S18 tests it against
+        // the CPU reference) but its online softmax accumulates over one
+        // chunk, while the decode accumulates over the 63-chunk split plus
+        // `qwen_attention_combine`; the two are equal up to FP reassociation
+        // only, and on p4 that reassociation flips a near-tied MoE router
+        // decision (measured: last-position cosine 0.9755 vs the decode,
+        // below the card's 0.9999, top-1 unchanged). One query per call is
+        // bit-identical to the decode at every position, which is what the
+        // card's invariance and equality tests require. The per-call
+        // encoder overhead is the price; S29 may revisit the single-chunk
+        // path with a measured and approved tolerance.
+        let queryRowBytes = queryRowDim * MemoryLayout<Float16>.size
+        for t in 0..<rows {
+            qwen4Attn.encodeSparseAttention(
+                commandBuffer: commandBuffer,
+                q: attnQNormedBuffer, qOffset: t * queryRowBytes,
+                kvK: cache.kBuffers[kvSlot], kvV: cache.vBuffers[kvSlot],
+                out: attnOutBuffer, outOffset: t * queryRowBytes,
+                positions: positionsBuffer,
+                positionsOffset: t * MemoryLayout<UInt32>.size,
+                dense: idxDenseBuffer,
+                denseOffset: t * MemoryLayout<UInt32>.size,
+                blockIds: idxBlockIdsBuffer,
+                blockIdsOffset: t * Qwen4Indexer.topK
+                    * MemoryLayout<Int32>.size,
+                queryTokens: 1)
+        }
+
+        // Output gate `attn · sigmoid(gate)` (3.5) and the o projection,
+        // one GEMV per row.
+        for t in 0..<rows {
+            qwenAttn.encodeGate(
+                commandBuffer: commandBuffer,
+                attn: attnOutBuffer, attnOffset: t * queryRowBytes,
+                gate: attnGateBuffer, gateOffset: t * queryRowBytes,
+                out: attnGatedBuffer, outOffset: t * queryRowBytes,
+                count: queryRowDim)
+        }
+        let oProj = try model.qwen4OProj(layer: layer)
+        for t in 0..<rows {
+            gemv4.encode(
+                commandBuffer: commandBuffer,
+                weights: oProj.buffer, weightsOffset: Int(oProj.offset),
+                scales: oProj.buffer, scalesOffset: Int(oProj.scaleOffset),
+                biases: oProj.buffer, biasesOffset: Int(oProj.biasOffset),
+                x: attnGatedBuffer, xOffset: t * queryRowBytes,
+                y: layerOutputBuffer, yOffset: t * xRowBytes,
+                m: UInt32(hiddenSize), n: UInt32(queryRowDim))
+        }
+
+        // Hyper-connection inject: H += inj ⊙ y (3.5), in place.
+        hc.encodeInject(
+            commandBuffer: commandBuffer,
+            H: hBuffer,
+            inj: grInjectBuffer,
+            y: layerOutputBuffer,
             sliceDim: UInt32(hiddenSize), hcCount: hcCount, tokens: rows)
     }
 
@@ -2705,7 +2960,7 @@ final class Qwen4ForwardRunner: LogitProducer,
     /// `runAttentionLayer` runs, so the copy lands before the next layer
     /// overwrites the work buffers; the test reads the samples after the
     /// command buffer of `produce` completes.
-    private func recordQsaSample(layer: Int, position: Int,
+    private func recordQsaSample(layer: Int, position: Int, row: Int = 0,
                                  in commandBuffer: MTLCommandBuffer) {
         let key = Qwen4QsaSampleKey(layer: layer, position: position)
         if tappedQsaSamples[key] == nil {
@@ -2735,21 +2990,35 @@ final class Qwen4ForwardRunner: LogitProducer,
         }
         guard let sample = tappedQsaSamples[key],
               let blit = commandBuffer.makeBlitCommandEncoder() else { return }
-        blit.copy(from: idxBlockIdsBuffer, sourceOffset: 0,
+        // S22 step 4: the merged buffers hold one row per query
+        // (`blockIds` [T][512], `dense` [T], the candidate buffers
+        // `[T][indexerSlices][512]` and `[T][indexerSlices]`); the decode
+        // captures row 0, the chunked prefill the chunk row of the
+        // captured position.
+        let blockIdsOffset =
+            row * Qwen4Indexer.topK * MemoryLayout<Int32>.size
+        let denseOffset = row * MemoryLayout<UInt32>.size
+        let candOffset =
+            row * indexerSlices * Qwen4Indexer.topK
+        blit.copy(from: idxBlockIdsBuffer, sourceOffset: blockIdsOffset,
                   to: sample.blockIds, destinationOffset: 0,
                   size: Qwen4Indexer.topK * MemoryLayout<Int32>.size)
-        blit.copy(from: idxDenseBuffer, sourceOffset: 0,
+        blit.copy(from: idxDenseBuffer, sourceOffset: denseOffset,
                   to: sample.dense, destinationOffset: 0,
                   size: MemoryLayout<UInt32>.size)
-        blit.copy(from: idxCandScoreBuffer, sourceOffset: 0,
+        blit.copy(from: idxCandScoreBuffer,
+                  sourceOffset: candOffset * MemoryLayout<Float>.size,
                   to: sample.candScore, destinationOffset: 0,
                   size: indexerSlices * Qwen4Indexer.topK
                         * MemoryLayout<Float>.size)
-        blit.copy(from: idxCandIdBuffer, sourceOffset: 0,
+        blit.copy(from: idxCandIdBuffer,
+                  sourceOffset: candOffset * MemoryLayout<UInt32>.size,
                   to: sample.candId, destinationOffset: 0,
                   size: indexerSlices * Qwen4Indexer.topK
                         * MemoryLayout<UInt32>.size)
-        blit.copy(from: idxCandCountBuffer, sourceOffset: 0,
+        blit.copy(from: idxCandCountBuffer,
+                  sourceOffset: row * indexerSlices
+                        * MemoryLayout<UInt32>.size,
                   to: sample.candCount, destinationOffset: 0,
                   size: indexerSlices * MemoryLayout<UInt32>.size)
         blit.endEncoding()

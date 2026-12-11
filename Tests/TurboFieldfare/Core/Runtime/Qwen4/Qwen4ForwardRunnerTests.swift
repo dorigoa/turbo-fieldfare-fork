@@ -1140,6 +1140,195 @@ struct Qwen4ForwardRunnerTests {
                 "p4 chunk-4 prefill-vs-decode last-logits cosine \(p4Value) < 0.9999 (S22 card)")
     }
 
+    /// S22 step 4: the QSA chunked prefill of p6 (5.887 chat tokens,
+    /// `maxContext` 6000) with blocks of 2.048 and of 512, against the
+    /// token-by-token decode of S21. The selection is a function of the
+    /// position alone (the kernels read the absolute position and the
+    /// cache state at it), so the three runs must pick the very same
+    /// blocks at the `qsa_p6.json` positions, in the very same total
+    /// order, and the two chunkings must produce bit-identical final
+    /// logits. Against the goldens the asserted criterion is the C8 p6
+    /// one: the layer-3 block sets overlap ≥ 98% with `qsa_p6.json`
+    /// (layer 39 reported), and the decode-vs-prefill last-logits cosine
+    /// is ≥ 0.9999 (the card's threshold, via the S22 map). The
+    /// last-position top-1 against `logits_topk.json` stays report-only:
+    /// inside p6's deep layers even `mlx-lm` diverges from itself between
+    /// numerical paths (C8 p6 entry, S21 step-8 resolution). The run
+    /// takes ~20 minutes (the decode reference).
+    @Test("the chunked QSA prefill of p6 is invariant and matches the decode")
+    func chunkedQsaPrefillOfP6IsInvariant() async throws {
+        let env = try makeEnvironment(maxContext: 6000)
+        let runner = env.runner
+        let vocabSize = env.model.config.vocabSize
+        let ids = try promptIDs("p6")
+        #expect(ids.count == 5887)
+        let last = ids.count - 1
+
+        let positions = [2100, 2500, 3000, 3500, 4000, 4500, 5000, 5886]
+        let layers = [3, 39]
+        runner.debugQsaCaptureLayers = Set(layers)
+        runner.debugQsaCapturePositions = Set(positions)
+
+        let logits = try #require(env.device.makeBuffer(
+            length: vocabSize * MemoryLayout<Float16>.size,
+            options: .storageModeShared))
+
+        /// The merged block selection of every captured (layer, position).
+        func selections()
+            -> [Qwen4ForwardRunner.Qwen4QsaSampleKey: [Int32]] {
+            var out: [Qwen4ForwardRunner.Qwen4QsaSampleKey: [Int32]] = [:]
+            for (key, sample) in runner.tappedQsaSamples {
+                out[key] = Self.readInt32(sample.blockIds, count: 512)
+            }
+            return out
+        }
+        /// The merged dense flag of every captured (layer, position).
+        func denseFlags()
+            -> [Qwen4ForwardRunner.Qwen4QsaSampleKey: UInt32] {
+            var out: [Qwen4ForwardRunner.Qwen4QsaSampleKey: UInt32] = [:]
+            for (key, sample) in runner.tappedQsaSamples {
+                out[key] = Self.readUInt32(sample.dense, count: 1)[0]
+            }
+            return out
+        }
+
+        // Run 1: the S21 decode reference, one token per `produce`.
+        runner.reset()
+        for (position, id) in ids.enumerated() {
+            try await runner.produce(token: id, position: position,
+                                     into: logits)
+        }
+        let decodeLogits = Self.readFP16(logits, byteOffset: 0,
+                                         count: vocabSize)
+        let decodeSelections = selections()
+        let decodeDense = denseFlags()
+        #expect(decodeSelections.count == layers.count * positions.count)
+
+        // Run 2: chunked prefill, blocks of 2.048 (three spans).
+        runner.reset()
+        let bigConfig = PrefillRuntimeConfig.defaultChunked
+            .replacingChunkTokens(Qwen4ForwardRunner.maxPrefillChunkTokens)
+        let bigClock = ContinuousClock()
+        let bigStart = bigClock.now
+        let bigResult = try await runner.prefillChunked(
+            tokens: ids[...], startPosition: 0, outputMode: .logits,
+            config: bigConfig, into: logits, onProgress: { _ in })
+        let bigSeconds = Double((bigClock.now - bigStart).components.seconds)
+            + Double((bigClock.now - bigStart).components.attoseconds) / 1e18
+        #expect(bigResult.newPosition == ids.count)
+        #expect(bigResult.seed == .logitsWritten)
+        let prefillBig = Self.readFP16(logits, byteOffset: 0,
+                                       count: vocabSize)
+        let selectionsBig = selections()
+        let denseBig = denseFlags()
+
+        // Run 3: chunked prefill, blocks of 512 (twelve spans).
+        runner.reset()
+        let smallConfig = PrefillRuntimeConfig.defaultChunked
+            .replacingChunkTokens(512)
+        let smallClock = ContinuousClock()
+        let smallStart = smallClock.now
+        let smallResult = try await runner.prefillChunked(
+            tokens: ids[...], startPosition: 0, outputMode: .logits,
+            config: smallConfig, into: logits, onProgress: { _ in })
+        let smallSeconds = Double((smallClock.now - smallStart).components.seconds)
+            + Double((smallClock.now - smallStart).components.attoseconds) / 1e18
+        #expect(smallResult.newPosition == ids.count)
+        #expect(smallResult.seed == .logitsWritten)
+        let prefillSmall = Self.readFP16(logits, byteOffset: 0,
+                                         count: vocabSize)
+        let selectionsSmall = selections()
+        let denseSmall = denseFlags()
+        print("S22 step 4 p6 prefill wall time: 2048-blocks \(bigSeconds) s, "
+              + "512-blocks \(smallSeconds) s (test build)")
+
+        // Invariance: the same selections, in the same total order, and
+        // the same dense flags (0 above the dense region) in all three
+        // runs; the two chunkings bit-identical final logits.
+        for layer in layers {
+            for position in positions {
+                let key = Qwen4ForwardRunner.Qwen4QsaSampleKey(
+                    layer: layer, position: position)
+                let decode = try #require(decodeSelections[key])
+                let big = try #require(selectionsBig[key])
+                let small = try #require(selectionsSmall[key])
+                #expect(big == decode,
+                        "layer\(layer) pos \(position): the prefill-2048 selection differs from the decode")
+                #expect(small == decode,
+                        "layer\(layer) pos \(position): the prefill-512 selection differs from the decode")
+                #expect(small == big,
+                        "layer\(layer) pos \(position): the two chunkings pick different blocks")
+                #expect(decodeDense[key] == 0,
+                        "layer\(layer) pos \(position): the decode dense flag must be 0 above 2048")
+                #expect(denseBig[key] == 0,
+                        "layer\(layer) pos \(position): the prefill-2048 dense flag must be 0 above 2048")
+                #expect(denseSmall[key] == 0,
+                        "layer\(layer) pos \(position): the prefill-512 dense flag must be 0 above 2048")
+            }
+        }
+        #expect(prefillBig == prefillSmall,
+                "the two chunkings must produce bit-identical final logits")
+
+        // Golden: the layer-3 block sets overlap ≥ 98% with
+        // `qsa_p6.json` (C8 p6); layer 39 reported. The prefill-2048
+        // selections are compared (they equal the decode and the
+        // prefill-512 ones by the assertions above).
+        let data = try Data(contentsOf: Qwen4TestResources.fixtures
+            .appendingPathComponent("model/qsa_p6.json"))
+        let object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        let goldenPositions = try #require(object["positions"] as? [Int])
+        #expect(goldenPositions == positions)
+        for layer in layers {
+            let layerObject = try #require(object["layer\(layer)"] as? [String: Any])
+            let goldenBlocks = try #require(layerObject["blocks"] as? [[Int]])
+            #expect(goldenBlocks.count == positions.count)
+            var minOverlap = 1.0
+            for (row, position) in positions.enumerated() {
+                let key = Qwen4ForwardRunner.Qwen4QsaSampleKey(
+                    layer: layer, position: position)
+                let chosen = try #require(selectionsBig[key])
+                let goldenSet = Set(goldenBlocks[row])
+                let runnerSet = Set(chosen.map(Int.init))
+                let overlap =
+                    Double(goldenSet.intersection(runnerSet).count) / 512.0
+                minOverlap = min(minOverlap, overlap)
+                print("S22 step 4 layer\(layer) pos \(position): prefill "
+                      + "block overlap \(Int(overlap * 512))/512 (\(overlap))")
+            }
+            print("S22 step 4 layer\(layer) minimum prefill block overlap: "
+                  + "\(minOverlap)")
+            if layer == 3 {
+                #expect(minOverlap >= 0.98,
+                        "qsa_p6 layer3 minimum prefill block overlap \(minOverlap) < 0.98 (C8 p6)")
+            }
+        }
+
+        // The decode-vs-prefill last-logits cosine (the card's 0.9999
+        // threshold, per the S22 map): the per-row attention dispatch is
+        // bit-identical to the decode, so this must hold with room. The
+        // last-position top-1 against `logits_topk.json` stays
+        // report-only (C8 p6: the deep layers of p6 do not discriminate
+        // against the bf16 goldens).
+        let decodeCosine = cosine(prefillBig, decodeLogits)
+        let smallDecodeCosine = cosine(prefillSmall, decodeLogits)
+        print("S22 step 4 p6 prefill-vs-decode last-logits cosine: "
+              + "2048-blocks \(decodeCosine), 512-blocks "
+              + "\(smallDecodeCosine)")
+        #expect(decodeCosine >= 0.9999,
+                "p6 prefill-2048-vs-decode last-logits cosine \(decodeCosine) < 0.9999 (S22 card)")
+        #expect(smallDecodeCosine >= 0.9999,
+                "p6 prefill-512-vs-decode last-logits cosine \(smallDecodeCosine) < 0.9999 (S22 card)")
+        let goldenTop = try logitsTopKGolden("p6")
+        if let row = goldenTop.positions.firstIndex(of: last) {
+            let expectedTop = goldenTop.topIds[row].first
+            let decodeTop = Self.topIndices(decodeLogits, k: 1).first
+            let prefillTop = Self.topIndices(prefillBig, k: 1).first
+            print("S22 step 4 p6 last top-1 (report only): golden "
+                  + "\(expectedTop ?? -1) vs decode \(decodeTop ?? -1) "
+                  + "vs prefill \(prefillTop ?? -1)")
+        }
+    }
+
     /// The per-position outputs of one full p6 decode run (step 8).
     private struct P6Decode {
         /// Top-1 id (first maximum) of the logits at every position.
