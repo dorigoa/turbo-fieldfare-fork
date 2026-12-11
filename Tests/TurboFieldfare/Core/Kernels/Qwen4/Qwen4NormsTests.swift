@@ -238,6 +238,47 @@ import TurboFieldfareValidationSupport
                          seedKey: "real")
     }
 
+    @Test func routerTopK_manyRowsMatchTheReferenceOnEveryRun() throws {
+        // S22 step 4: the max and the sum reductions share `partial`; without
+        // the barrier between them a slower simdgroup could read the sum as
+        // the max, which picked wrong experts on a varying set of rows once a
+        // dispatch held ~128 rows or more (every run at 2048 rows). A prefill
+        // chunk of 2048 rows, run repeatedly, must match the CPU reference on
+        // every row of every run.
+        let experts = 256, topK = 8, rows = 2048, runs = 20
+        var rng = SeedTree(0x14C4).key("topk-many-rows")
+        let logits = (0..<rows * experts).map { _ in rng.uniform(-6.0, 6.0) }
+        var reference: [UInt32] = []
+        reference.reserveCapacity(rows * topK)
+        for r in 0..<rows {
+            let row = Array(logits[(r * experts)..<((r + 1) * experts)])
+            reference += Qwen4NormRef.routerTopKF32(logits: row, experts: experts,
+                                                    topK: topK).indices
+        }
+        let ctx = try MetalContext()
+        let kernel = try Qwen4Router(context: ctx)
+        guard let logBuf = try Self.fp32Buffer(ctx, logits),
+              let idxBuf = try Self.u32Buffer(ctx, rows * topK),
+              let wBuf = try Self.fp32Buffer(ctx, [Float](repeating: 0,
+                                                          count: rows * topK))
+        else { return }
+        for run in 0..<runs {
+            memset(idxBuf.contents(), 0xFF, idxBuf.length)
+            let cb = ctx.queue.makeCommandBuffer()!
+            kernel.encodeTopK(commandBuffer: cb, logits: logBuf, indices: idxBuf,
+                              weights: wBuf, experts: experts, topK: topK,
+                              rows: rows)
+            cb.commit(); cb.waitUntilCompleted()
+            let idx = Self.readU32(idxBuf, rows * topK)
+            let wrongRows = (0..<rows).filter {
+                idx[($0 * topK)..<(($0 + 1) * topK)]
+                    != reference[($0 * topK)..<(($0 + 1) * topK)]
+            }
+            #expect(wrongRows.isEmpty,
+                    "run \(run): \(wrongRows.count) of \(rows) rows differ from the reference, first \(wrongRows.prefix(5))")
+        }
+    }
+
     @Test func routerTopK_tiesLowestIndex() throws {
         // Experts 0...6 at 3.0 take the first 7 slots; experts 7 and 9 tie
         // at 1.0 for the last one: the LOWEST index (7) must win.

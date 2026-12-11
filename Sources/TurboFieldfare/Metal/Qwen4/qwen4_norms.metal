@@ -225,6 +225,11 @@ void qwen4_router_topk_f32(
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     mx = partial[0];
+    // Every simdgroup must have read the max before the sum below reuses
+    // `partial`: without this barrier simdgroup 0 can store its sum into
+    // `partial[0]` first, and a slower simdgroup then takes that sum for the
+    // max (S22 step 4: wrong, nondeterministic experts from ~128 rows).
+    threadgroup_barrier(mem_flags::mem_threadgroup);
 
     // Softmax: exp relative to the max, block sum, divide.
     const float e = (lid < E) ? exp(p[lid] - mx) : 0.0f;
