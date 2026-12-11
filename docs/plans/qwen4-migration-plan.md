@@ -2013,27 +2013,79 @@ n-gram) e `Qwen4Cache` esiste, senza ancora un runner.
 **Leggi.** D2, D6, D7; 3.3; C5; con `grep -n`: `Runtime/Inference/Model.swift`
 (`load` e lo `switch` sulla famiglia), `Runtime/Inference/Qwen/Model+Qwen.swift`
 (come sono fatti schema e accessori), `Runtime/KVCache/Qwen/QwenHybridCache.swift`
-(API e snapshot), `Runtime/Inference/ModelExpertIO.swift`.
+(API e snapshot), `Runtime/Inference/ModelExpertIO.swift`;
+`Infrastructure/ModelIO/QuantProfile.swift` e, in
+`Infrastructure/ModelIO/ManifestReader.swift`, `validate` e `validateQuant`
+(passo 1); il report `S20.md` ("Problemi aperti" della prima esecuzione).
 
 **Puoi modificare.** `Model.swift` (solo il ramo `.qwen4Moe`, al posto di
 quello di S3); file nuovi in `Runtime/Inference/Qwen4/` (`Model+Qwen4.swift`:
-schema, accessori, store n-gram) e `Runtime/KVCache/Qwen4/`; test in
-`Tests/TurboFieldfare/Core/Runtime/Qwen4/`.
+schema, accessori, store n-gram) e `Runtime/KVCache/Qwen4/`. Per il passo 1:
+`Infrastructure/ModelIO/QuantProfile.swift`,
+`Infrastructure/ModelIO/ManifestReader.swift` (solo la regola famiglia ↔
+profilo), `Runtime/Inference/RealForwardRunner.swift`,
+`Runtime/Configuration/ContextAdmission.swift`,
+`Sources/TurboFieldfareServer/Core/ServerModelVariant.swift` e ogni altro
+file dove il compilatore chiede di gestire il nuovo `case` (solo il ramo
+minimo del passo 1); `Sources/TurboFieldfareApp/Core/Installation/AppModelVariant.swift`
+(solo `quantProfile` di `qwen4`). Test in
+`Tests/TurboFieldfare/Core/Runtime/Qwen4/`,
+`Tests/TurboFieldfare/Core/Infrastructure/ModelIO/` (compresi
+`QuantProfileTests.swift`, `ManifestReaderTests.swift` e
+`Qwen4/ModelLoaderQwen4Tests.swift`) e i test dei file del passo 1.
 
 **Passi.**
 
-1. Caricamento: validazione dello schema (nomi, forme e dtype di 3.3),
-   accessori per layer, expert come Qwen3.6, `Qwen4NgramStore` aperto.
-2. `Qwen4Cache` (D6): allocazione per il contesto scelto, reset, posizione,
+1. Profilo di quantizzazione di Qwen4. Il manifest installato ha tutti e
+   cinque gli slot a 4 bit: il router vero (`mlp.gate.weight`) è BF16, e lo
+   slot `router` descrive `shared_expert_gate`, a 4 bit. Il manifest è giusto
+   e non si reinstalla; `QuantProfile` ammetteva solo `affine4` (router 8) e
+   `affine8`, e `Model.load` lo rifiutava prima del ramo `.qwen4Moe`.
+   - `QuantProfile`: `case qwen4Affine4` per embedding, attention, router,
+     shared expert e routed expert tutti a 4 bit (affine, gruppi da 64,
+     scale e bias BF16, come gli altri profili). `denseWeightBits` e
+     `routedWeightBits` 4; `routerWeightBits` diventa uno `switch`: 8 per
+     `affine4` e `affine8`, 16 per `qwen4Affine4` (router BF16, non
+     quantizzato). `affine4` e `affine8` non cambiano.
+   - `ManifestReader.validate`: un manifest con `modelFamily` `qwen4_moe`
+     deve dare `qwen4Affine4`; ogni altra famiglia (Gemma, Qwen3.6) deve dare
+     `affine4` o `affine8`. Altrimenti `indexCorrupt` con un messaggio che
+     nomina famiglia e profilo.
+   - Rami minimi: in `RealForwardRunner.swift` `AffineKernelSet.make` lancia
+     `QuantProfileError.runtimeKernelsUnavailable(profile)` per
+     `qwen4Affine4` (i kernel di Gemma non eseguono Qwen4) e
+     `supportedProfiles` resta `[.affine4, .affine8]`;
+     `ModelFootprint.forProfile(.qwen4Affine4)` è `.qwen36Provisional` (S23
+     mette il footprint di Qwen4); `ServerModelVariant` usa
+     `manifestModelID` come per `affine8`; in `AppModelVariant.swift`
+     `quantProfile` di `qwen4` diventa `.qwen4Affine4`.
+   - Test: in `QuantProfileTests.swift` tutto a 4 bit dà `qwen4Affine4` (il
+     test `fourBitRouterIsNotAProfile` va riscritto: gli altri casi misti
+     restano rifiutati), `routerWeightBits` per profilo, il runner di Gemma
+     rifiuta `qwen4Affine4` (`runnerAdmitsEveryPinnedProfile` va riscritto
+     per i soli `affine4` e `affine8`). In `ManifestReaderTests.swift`: un
+     manifest Gemma tutto a 4 bit e un manifest Qwen4 con router 8 sono
+     rifiutati. Nel manifest finto `writeQwen4ToyDirectory` di
+     `ModelLoaderQwen4Tests.swift` lo slot `router` passa da 8 a 4, come
+     quello reale.
+2. Caricamento: validazione dello schema (nomi, forme e dtype di 3.3),
+   accessori per layer, expert come Qwen3.6, `Qwen4NgramStore` aperto. Il
+   test di S3 `qwen4ModelLoadRefusesWithTheStepFourError` in
+   `ModelLoaderQwen4Tests.swift` non vale più: sostituiscilo con le attese
+   del ramo nuovo (per esempio il manifest sintetico con un tensore mancante
+   del passo 4).
+3. `Qwen4Cache` (D6): allocazione per il contesto scelto, reset, posizione,
    troncamento (KV e chiavi di blocco), code delle chiavi grezze, snapshot
    (D7: al massimo 2, il più vecchio esce).
-3. Test: caricamento con il modello (tempo e byte residenti nel report);
+4. Test: caricamento con il modello (tempo e byte residenti nel report);
    manifest sintetico con un tensore mancante → errore chiaro; cache allocata
    a 4.096 e 32.768 token con le dimensioni attese; dimensione calcolata (non
    allocata) a 1.048.576 uguale a 3.4; snapshot salvato e ripristinato su dati
    sintetici.
 
-**Fatto quando.** Test verdi; valori nel report.
+**Fatto quando.** Test verdi; valori nel report; Gemma e Qwen3.6 caricano e
+generano come prima (gli unici test esistenti cambiati sono quelli del passo
+1 e del passo 2).
 
 ### S21 — Runner: decode token per token ⛔
 
@@ -2178,8 +2230,12 @@ dell'app sono di S27.
 1. Ammissione: `ModelFootprint` per Qwen4 provvisorio (non-KV 2 GiB, stride
    1.769.472, riserva 3 GiB, stato lineare 64 MiB) e un campo nuovo di byte
    per token in più (default 0, così Gemma e Qwen3.6 non cambiano; 640 per
-   Qwen4); KV 20.480 B per token; `archConfig(forFamily:)`. Test: la tabella
-   di 3.4; i valori di Gemma e Qwen3.6 invariati.
+   Qwen4); KV 20.480 B per token; `archConfig(forFamily:)`. Lo stesso
+   footprint sostituisce il ramo provvisorio di S20 in
+   `ModelFootprint.forProfile(.qwen4Affine4)` (oggi `.qwen36Provisional`) e
+   il ramo per famiglia di `footprint(of:)`, che oggi dà `.qwen36Measured` a
+   ogni famiglia non Gemma. Test: la tabella di 3.4; i valori di Gemma e
+   Qwen3.6 invariati.
 2. Controllo della GPU al caricamento di Qwen4: residenti + KV + chiavi di
    blocco + stati + buffer di lavoro ≤ `recommendedMaxWorkingSetSize`;
    altrimenti un errore chiaro con il contesto più grande che ci sta. Test con
