@@ -1545,6 +1545,47 @@ struct Qwen4ForwardRunnerTests {
         #expect(total > 0)
     }
 
+    /// S22 step 7 (report, no threshold): the chunked prefill speed at 2K
+    /// and 6K tokens with 2.048-token chunks, on the p6 records as plain text
+    /// (the first 2.048 tokens, then all 5.864). Each length runs twice from
+    /// `reset()`: the first run also pages the expert files in, the second
+    /// is warm. Wall time from the call to its return (the logits written),
+    /// in whatever build `Scripts/test.sh` makes (debug: S29 speeds up, S30
+    /// measures in release).
+    @Test("the Qwen4 chunked prefill speed at 2K and 6K tokens (report)")
+    func chunkedPrefillSpeed() async throws {
+        let env = try makeEnvironment(maxContext: 6000)
+        let runner = env.runner
+        let vocabSize = env.model.config.vocabSize
+        let plain = try p6PlainIDs()
+        let logits = try #require(env.device.makeBuffer(
+            length: vocabSize * MemoryLayout<Float16>.size,
+            options: .storageModeShared))
+        let config = PrefillRuntimeConfig.defaultChunked.replacingChunkTokens(2048)
+        let clock = ContinuousClock()
+        for count in [2048, plain.count] {
+            var seconds: [Double] = []
+            for _ in 0..<2 {
+                runner.reset()
+                let started = clock.now
+                let result = try await runner.prefillChunked(
+                    tokens: plain[0..<count], startPosition: 0,
+                    outputMode: .logits, config: config, into: logits,
+                    onProgress: { _ in })
+                let elapsed = clock.now - started
+                #expect(result.newPosition == count)
+                let parts = elapsed.components
+                seconds.append(Double(parts.seconds)
+                               + Double(parts.attoseconds) / 1e18)
+            }
+            let runs = seconds.enumerated().map { index, value in
+                "run \(index + 1) \(value) s (\(Double(count) / value) token/s)"
+            }.joined(separator: ", ")
+            print("S22 step 7 prefill of \(count) tokens, chunks of 2048 "
+                  + "(test build): \(runs)")
+        }
+    }
+
     /// The per-position outputs of one full p6 decode run (step 8).
     private struct P6Decode {
         /// Top-1 id (first maximum) of the logits at every position.
