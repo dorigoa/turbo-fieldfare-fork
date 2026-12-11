@@ -84,12 +84,12 @@ public enum Qwen4AttentionRef {
     }
 
     /// The position set of one query for the kernel contract (S18 card
-    /// step 2): the dense flag selects `{0 .. p}` (dense causal, `nc ≤ 512`);
-    /// otherwise the indexer's 512 blocks plus the incomplete tail
-    /// `{4·nc .. p}` (`Qwen4IndexerRef.selectedPositions`).
+    /// step 2): the dense flag selects `{0 .. p}` (dense causal, `nc ≤ 512`;
+    /// the merge's `blockIds` then hold every block `0 .. nc−1`, which the
+    /// kernel reads); otherwise the indexer's 512 blocks plus the
+    /// incomplete tail `{4·nc .. p}` (`Qwen4IndexerRef.selectedPositions`).
     public static func attendedPositions(p: Int, dense: Bool, blocks: [Int32]) -> [Int] {
         if dense {
-            precondition(blocks.isEmpty || blocks.allSatisfy { $0 == 0 })
             return Array(0...p)
         }
         return Qwen4IndexerRef.selectedPositions(position: p, blocks: blocks)
