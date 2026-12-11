@@ -441,4 +441,169 @@ struct Qwen4ForwardRunnerTests {
         #expect(minCosine >= 0.995,
                 "hidden_p0 layer0 minimum cosine \(minCosine) < 0.995 (C8)")
     }
+
+    /// S21 step 5: the layer-1 PLE block reproduces the mlx-lm golden
+    /// `layer1_ple.json` for all five tokens of p0 (C8: cosine ≥ 0.995 per
+    /// quantity), the n-gram `rows` are identical integers, and `ple_out`
+    /// (= `H_after_ple − H_in`, the kernel folds the residual into `H`)
+    /// matches. Same prefix pattern as steps 3–4: the work buffers hold the
+    /// last token of a run, so the test re-runs each prefix and reads the
+    /// internals of token `end`.
+    @Test("the layer-1 PLE matches the mlx-lm golden")
+    func layer1PLEMatchesGolden() async throws {
+        let env = try makeEnvironment()
+        let runner = env.runner
+        let hiddenSize = runner.model.config.hiddenSize
+        let ids = try promptIDs("p0")
+        #expect(ids.count == 5)
+        let logits = try #require(env.device.makeBuffer(
+            length: env.model.config.vocabSize * MemoryLayout<Float16>.size,
+            options: .storageModeShared))
+
+        // The PLE internals are recorded under `ple_`-prefixed keys (the
+        // DeltaNet `q`/`k`/`v` of the same layer use the bare keys).
+        struct RowSpec {
+            let tappedKey: String
+            let goldenKey: String
+            let count: Int
+            let isFP32: Bool
+        }
+        let specs: [RowSpec] = [
+            RowSpec(tappedKey: "ple_e", goldenKey: "e",
+                    count: hiddenSize, isFP32: false),
+            RowSpec(tappedKey: "ple_k", goldenKey: "k",
+                    count: runner.hWidth, isFP32: false),
+            RowSpec(tappedKey: "ple_v", goldenKey: "v",
+                    count: hiddenSize, isFP32: false),
+            RowSpec(tappedKey: "ple_q", goldenKey: "q",
+                    count: runner.hWidth, isFP32: false),
+            RowSpec(tappedKey: "ple_s", goldenKey: "s",
+                    count: runner.hcCount, isFP32: true),
+            RowSpec(tappedKey: "ple_G", goldenKey: "G",
+                    count: runner.hWidth, isFP32: false),
+            RowSpec(tappedKey: "ple_N", goldenKey: "N",
+                    count: runner.hWidth, isFP32: false),
+            RowSpec(tappedKey: "ple_C", goldenKey: "C",
+                    count: runner.hWidth, isFP32: true),
+            RowSpec(tappedKey: "ple_H_in", goldenKey: "H_in",
+                    count: runner.hWidth, isFP32: true),
+            RowSpec(tappedKey: "ple_H_after_ple", goldenKey: "H_after_ple",
+                    count: runner.hWidth, isFP32: true),
+        ]
+
+        var actual: [String: [[Float]]] = [:]
+        var actualRows: [[Int]] = []
+        for end in 0..<ids.count {
+            runner.reset()
+            runner.debugInternalsLayer = 1
+            runner.debugStopAfterLayer = 1
+            for position in 0...end {
+                try await runner.produce(
+                    token: ids[position], position: position, into: logits)
+            }
+            let tapped = runner.tappedInternals
+            guard !tapped.isEmpty else {
+                Issue.record("no internals tapped after prefix \(end)"); return
+            }
+            for spec in specs {
+                guard let buffer = tapped[spec.tappedKey] else {
+                    Issue.record("missing internal \(spec.tappedKey)"); return
+                }
+                let row = spec.isFP32
+                    ? Self.readFP32(buffer, byteOffset: 0, count: spec.count)
+                    : Self.readFP16(buffer, byteOffset: 0, count: spec.count)
+                actual[spec.goldenKey, default: []].append(row)
+            }
+            guard let rows = runner.tappedNgramRows else {
+                Issue.record("no n-gram rows tapped after prefix \(end)"); return
+            }
+            actualRows.append(rows)
+        }
+
+        // C8: cosine ≥ 0.995 for every float PLE quantity, over all rows.
+        for spec in specs {
+            let (shape, goldenRows) = try golden("layer1_ple", spec.goldenKey)
+            let rows = try #require(actual[spec.goldenKey])
+            #expect(rows.count == shape[0],
+                    "\(spec.goldenKey): tapped \(rows.count) rows, golden \(shape[0])")
+            let rowElements = goldenRows.count / shape[0]
+            var minCosine = 2.0
+            for row in rows.indices {
+                let actualRow = rows[row]
+                #expect(actualRow.count == rowElements,
+                        "\(spec.goldenKey) row \(row): \(actualRow.count) values, golden \(rowElements)")
+                let expected = Array(
+                    goldenRows[(row * rowElements)..<(row + 1) * rowElements])
+                minCosine = min(minCosine, cosine(actualRow, expected))
+            }
+            print("S21 step 5 layer 1 PLE \(spec.goldenKey): min cosine \(minCosine)")
+            #expect(minCosine >= 0.995,
+                    "layer 1 PLE \(spec.goldenKey) min cosine \(minCosine) < 0.995 (C8)")
+        }
+
+        // ple_out = H_after_ple − H_in (FP32; the golden stores it directly).
+        let hIn = try #require(actual["H_in"])
+        let hAfter = try #require(actual["H_after_ple"])
+        let (pleShape, pleGolden) = try golden("layer1_ple", "ple_out")
+        #expect(pleShape == [ids.count, runner.hWidth])
+        var minPleCosine = 2.0
+        for row in 0..<ids.count {
+            let derived = zip(hAfter[row], hIn[row]).map { $0 - $1 }
+            let expected = Array(
+                pleGolden[(row * runner.hWidth)..<(row + 1) * runner.hWidth])
+            minPleCosine = min(minPleCosine, cosine(derived, expected))
+        }
+        print("S21 step 5 layer 1 PLE ple_out: min cosine \(minPleCosine)")
+        #expect(minPleCosine >= 0.995,
+                "layer 1 PLE ple_out min cosine \(minPleCosine) < 0.995 (C8)")
+
+        // rows: identical integers (C8: n-gram rows and indices exact).
+        let goldenRows = try goldenInts("layer1_ple", "rows")
+        #expect(goldenRows.count == ids.count)
+        for row in 0..<ids.count {
+            #expect(actualRows[row].count == goldenRows[row].count)
+            #expect(actualRows[row] == goldenRows[row],
+                    "row \(row): n-gram rows differ from the golden")
+        }
+        print("S21 step 5 layer 1 PLE rows: identical over \(ids.count) rows")
+    }
+
+    /// S21 step 5: `H` after the complete layer 1 (PLE + DeltaNet + MoE
+    /// inject) matches `hidden_p0.json → layer1` for all five tokens of p0
+    /// (C8: cosine ≥ 0.995 after layer 1). The `.afterLayer(1)` tap blits `H`
+    /// per token, so a single run records all five rows.
+    @Test("the layer-1 hidden state matches the hidden_p0 golden")
+    func layer1HiddenMatchesGolden() async throws {
+        let env = try makeEnvironment()
+        let runner = env.runner
+        let ids = try promptIDs("p0")
+        #expect(ids.count == 5)
+        let logits = try #require(env.device.makeBuffer(
+            length: env.model.config.vocabSize * MemoryLayout<Float16>.size,
+            options: .storageModeShared))
+
+        runner.debugHiddenTap = Qwen4ForwardRunner.HiddenTap(
+            points: [.afterLayer(1)], rows: ids.count)
+        runner.debugStopAfterLayer = 1
+        for (position, id) in ids.enumerated() {
+            try await runner.produce(token: id, position: position, into: logits)
+        }
+        #expect(runner.tappedHiddenCount == ids.count)
+        let tapped = try #require(runner.tappedHidden[.afterLayer(1)])
+        let (shape, goldenRows) = try golden("hidden_p0", "layer1")
+        #expect(shape == [ids.count, runner.hWidth])
+
+        let rowBytes = runner.hWidth * MemoryLayout<Float32>.size
+        var minCosine = 2.0
+        for row in 0..<ids.count {
+            let actual = Self.readFP32(tapped, byteOffset: row * rowBytes,
+                                       count: runner.hWidth)
+            let expected = Array(
+                goldenRows[(row * runner.hWidth)..<(row + 1) * runner.hWidth])
+            minCosine = min(minCosine, cosine(actual, expected))
+        }
+        print("S21 step 5 hidden_p0 layer1 minimum cosine: \(minCosine)")
+        #expect(minCosine >= 0.995,
+                "hidden_p0 layer1 minimum cosine \(minCosine) < 0.995 (C8)")
+    }
 }

@@ -43,6 +43,11 @@ final class Qwen4ForwardRunner: LogitProducer,
     /// `2 · keyHeads · keyDim + valueDim`: the qkv conv channel count.
     let qkvChannels: Int
 
+    /// The number of leading layers `produce` runs (step 5: the linear
+    /// layers 0–1, PLE on layer 1). Step 6 adds the attention layers, step 7
+    /// runs all `cfg.numLayers`.
+    let implementedLayerCount: Int
+
     // Kernels.
     let embedding: EmbedLookupInt4
     let gemv4: DequantInt4GEMV
@@ -57,6 +62,12 @@ final class Qwen4ForwardRunner: LogitProducer,
     let qwenRouter: QwenRouter
     /// The Qwen3.6 MoE kernels reused for Qwen4 (S13; C5 blob layout).
     let moe: QwenMoE
+    /// The Qwen4 PLE kernels (S16) for the pinned PLE layer (step 5).
+    let ple: Qwen4PLE
+    /// The live n-gram store (S19, D8): the PLE block reads its 16 rows per
+    /// token from here. Kept as a property so it outlives `Model.load`'s
+    /// fail-closed open (map S21).
+    let ngramStore: Qwen4NgramStore
 
     // MARK: - Work buffers (one decode row; prefill v1 is token at a time)
 
@@ -170,6 +181,37 @@ final class Qwen4ForwardRunner: LogitProducer,
     /// the value is blit here while it is still the mid-layer one.
     let hMidSnapshotBuffer: MTLBuffer
 
+    // PLE work buffers (step 5, layer `qwen4.pleLayer`). One set, like the
+    // layer buffers: decode runs one token at a time and the PLE exists on a
+    // single layer.
+
+    /// Fetched n-gram embedding `e`, FP16 [hiddenSize] (`store.fetch` output;
+    /// golden `e`).
+    let pleNgramBuffer: MTLBuffer
+    /// PLE key pre-norm `W_key · e`, FP16 [hWidth].
+    let pleKeyRawBuffer: MTLBuffer
+    /// PLE key `k = RMSNormG(W_key · e; norm_key)`, FP16 [hWidth] (golden
+    /// `k`).
+    let pleKeyBuffer: MTLBuffer
+    /// PLE value `v = W_value · e`, FP16 [hiddenSize] (golden `v`).
+    let pleValueBuffer: MTLBuffer
+    /// PLE query `q = RMSNormG(H; norm_query)`, FP16 [hWidth] (golden `q`).
+    let pleQueryBuffer: MTLBuffer
+    /// PLE signed-square-root scores `s`, FP32 [hcCount] (golden `s`).
+    let pleScoreBuffer: MTLBuffer
+    /// PLE gated value `G`, FP16 [hWidth] (golden `G`).
+    let pleGBuffer: MTLBuffer
+    /// PLE conv input `N = RMSNormG(G; norm_conv)`, FP16 [hWidth] (golden
+    /// `N`).
+    let pleNBuffer: MTLBuffer
+    /// PLE dilated conv output `C` (pre-SiLU), FP32 [hWidth] (golden `C`).
+    let pleConvOutBuffer: MTLBuffer
+    /// Test-only: `H` entering the PLE (golden `H_in`), blit before the PLE
+    /// kernels update it in place.
+    let hPLEInSnapshotBuffer: MTLBuffer
+    /// Test-only: `H` right after the PLE residual (golden `H_after_ple`).
+    let hAfterPLESnapshotBuffer: MTLBuffer
+
     // MARK: - Debug taps (test-only)
 
     /// Point of the forward pass whose state a `HiddenTap` records.
@@ -210,6 +252,11 @@ final class Qwen4ForwardRunner: LogitProducer,
     /// The values are the runner's own work buffers, so the tapped layer
     /// must be the last layer of the run or later layers overwrite them.
     internal private(set) var tappedInternals: [String: MTLBuffer] = [:]
+    /// Test-only (step 5): the 16 n-gram rows the PLE of `debugInternalsLayer`
+    /// read for the last token of the run (golden `rows`). The rows live on
+    /// the CPU (the hasher), not in a work buffer, so they are recorded here
+    /// rather than in `tappedInternals`. `nil` until a tapped PLE runs.
+    internal private(set) var tappedNgramRows: [Int]?
 
     /// Test-only (steps 3–6): the layer code records its work buffers under
     /// their C7 golden keys when it runs `debugInternalsLayer`. The entries
@@ -247,6 +294,9 @@ final class Qwen4ForwardRunner: LogitProducer,
         self.valueDim = qwen4.linearNumValueHeads * qwen4.linearValueHeadDim
         self.qkvChannels = 2 * qwen4.linearNumKeyHeads * qwen4.linearKeyHeadDim
             + self.valueDim
+        // Step 5 implements the linear layers 0–1 (PLE on layer 1); step 6
+        // adds the attention layers and step 7 runs all `cfg.numLayers`.
+        self.implementedLayerCount = 2
 
         self.cache = try Qwen4Cache(device: context.device,
                                     config: cfg,
@@ -262,6 +312,10 @@ final class Qwen4ForwardRunner: LogitProducer,
         self.router4 = try Qwen4Router(context: context)
         self.qwenRouter = try QwenRouter(context: context)
         self.moe = try QwenMoE(context: context)
+        self.ple = try Qwen4PLE(context: context)
+        // The PLE block (step 5) reads its n-gram rows from a live store;
+        // `Model.load` opened one only for the fail-closed check.
+        self.ngramStore = try model.openQwen4NgramStore()
 
         self.embeddedBuffer = try Self.makeWorkBuffer(
             device: context.device, elementCount: hiddenSize,
@@ -405,6 +459,41 @@ final class Qwen4ForwardRunner: LogitProducer,
         self.sharedBlobBuffers = try Self.stageSharedExpertBlobs(
             device: context.device, queue: context.queue, model: model,
             hidden: hiddenSize, inter: inter, layers: cfg.numLayers)
+
+        // PLE block (step 5).
+        self.pleNgramBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: hiddenSize,
+            element: Float16.self, name: "qwen4PLENgram")
+        self.pleKeyRawBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: hWidth,
+            element: Float16.self, name: "qwen4PLEKeyRaw")
+        self.pleKeyBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: hWidth,
+            element: Float16.self, name: "qwen4PLEKey")
+        self.pleValueBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: hiddenSize,
+            element: Float16.self, name: "qwen4PLEValue")
+        self.pleQueryBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: hWidth,
+            element: Float16.self, name: "qwen4PLEQuery")
+        self.pleScoreBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: hcCount,
+            element: Float32.self, name: "qwen4PLEScore")
+        self.pleGBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: hWidth,
+            element: Float16.self, name: "qwen4PLEG")
+        self.pleNBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: hWidth,
+            element: Float16.self, name: "qwen4PLEN")
+        self.pleConvOutBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: hWidth,
+            element: Float32.self, name: "qwen4PLEConvOut")
+        self.hPLEInSnapshotBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: hWidth,
+            element: Float32.self, name: "qwen4PLEHInSnapshot")
+        self.hAfterPLESnapshotBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: hWidth,
+            element: Float32.self, name: "qwen4PLEHAfterSnapshot")
     }
 
     /// Blits the three resident shared-expert tensors (gate/up/down weights,
@@ -470,6 +559,7 @@ final class Qwen4ForwardRunner: LogitProducer,
         tappedHidden = [:]
         tappedHiddenCount = 0
         tappedInternals = [:]
+        tappedNgramRows = nil
     }
 
     /// Runs one token at `position`: embedding → hyper-connection tile →
@@ -511,20 +601,31 @@ final class Qwen4ForwardRunner: LogitProducer,
             e: embeddedBuffer, H: hBuffer,
             sliceDim: UInt32(hiddenSize), hcCount: hcCount, tokens: 1)
 
-        // Layer 0 (S21 steps 3–4): attention GR + Gated DeltaNet + inject,
-        // then the MLP GR + MoE + inject. The remaining layers and the
-        // attention path arrive in steps 5–7; a debug run stops right after
-        // this layer so its work buffers survive for `tappedInternals`.
-        try runLinearLayerMixer(commandBuffer: commandBuffer, layer: 0)
-        try await runLayerMoE(commandBuffer: &commandBuffer, layer: 0)
-        recordHiddenTap(.afterLayer(0), in: commandBuffer)
-        if debugStopAfterLayer == 0 {
-            commandBuffer.commit()
-            await commandBuffer.completed()
-            finishHiddenTapRow()
-            cache.advanceNgramHistory(with: Int(token))
-            cache.advance(by: 1)
-            return
+        // Layer loop (S21 steps 5–7). Step 5 runs the linear layers 0–1
+        // (PLE on layer 1): each layer is the attention GR + Gated DeltaNet +
+        // inject, then the MLP GR + MoE + inject. Step 6 adds the attention
+        // layers and step 7 runs all `cfg.numLayers`. A debug run stops right
+        // after a layer so its work buffers survive for `tappedInternals`.
+        for layer in 0..<implementedLayerCount {
+            if layer == qwen4.pleLayer {
+                // The PLE reads its n-gram rows from the cache history before
+                // the layer is encoded (3.5 "PLE", D8); the history advances
+                // only at the end of `produce`.
+                try runPLE(commandBuffer: commandBuffer, token: token, layer: layer)
+            }
+            // Step 5: every implemented layer is linear (Gated DeltaNet).
+            // Step 6 dispatches on `cfg.fullAttentionLayerMask`.
+            try runLinearLayerMixer(commandBuffer: commandBuffer, layer: layer)
+            try await runLayerMoE(commandBuffer: &commandBuffer, layer: layer)
+            recordHiddenTap(.afterLayer(layer), in: commandBuffer)
+            if debugStopAfterLayer == layer {
+                commandBuffer.commit()
+                await commandBuffer.completed()
+                finishHiddenTapRow()
+                cache.advanceNgramHistory(with: Int(token))
+                cache.advance(by: 1)
+                return
+            }
         }
 
         // Final GR mixer (3.5): RMSNormG over `H` → W_down → gated act
@@ -582,6 +683,137 @@ final class Qwen4ForwardRunner: LogitProducer,
         // (step 5 reads them from `cache.ngramRows(for:)` before encoding).
         cache.advanceNgramHistory(with: Int(token))
         cache.advance(by: 1)
+    }
+
+    // MARK: - PLE block (step 5)
+
+    /// The PLE block of the pinned PLE layer (3.5 "PLE (solo layer 1)", D8),
+    /// run before the layer's GR attention mixer. The 16 n-gram rows are read
+    /// from the cache history **before** the layer is encoded (the history
+    /// advances only at the end of `produce`), the store dequantizes them
+    /// into `e`, and the S16 kernels turn `e` and `H` into the residual
+    /// `G + silu(C)` added to `H` in place:
+    ///
+    ///   k = RMSNormG(W_key · e; norm_key),  v = W_value · e
+    ///   q = RMSNormG(H; norm_query)
+    ///   s, G = gate(k, q, v)                (signed-sqrt scores, gated value)
+    ///   N = RMSNormG(G; norm_conv)
+    ///   C = dilated conv(N),  H += G + silu(C)   (conv state in the cache)
+    ///
+    /// `fetch` is a synchronous SSD read (16 × 72 B for decode); S29 may make
+    /// it async or batch it. The PLE internals are recorded under the
+    /// `ple_`-prefixed golden keys so they do not collide with the DeltaNet
+    /// `q`/`k`/`v` keys the same layer records later.
+    private func runPLE(commandBuffer: MTLCommandBuffer,
+                        token: Int32, layer: Int) throws {
+        precondition(layer == qwen4.pleLayer,
+                     "the PLE block only exists on layer \(qwen4.pleLayer)")
+        let epsilon = Float(qwen4.rmsNormEps)
+
+        // Test-only `H_in`: `H` entering the PLE (the previous layer's output).
+        if layer == debugInternalsLayer,
+           let blit = commandBuffer.makeBlitCommandEncoder() {
+            blit.copy(from: hBuffer, sourceOffset: 0,
+                      to: hPLEInSnapshotBuffer, destinationOffset: 0,
+                      size: hWidth * MemoryLayout<Float32>.size)
+            blit.endEncoding()
+        }
+
+        // 1. n-gram rows from the cache history (does not advance it), then
+        //    the store dequantizes the 16 × 72 B records into `e`.
+        let rows = cache.ngramRows(for: Int(token))
+        if layer == debugInternalsLayer {
+            tappedNgramRows = rows
+        }
+        try ngramStore.fetch(rows: [rows.map { UInt64(truncatingIfNeeded: $0) }],
+                             into: pleNgramBuffer)
+
+        // 2. k = RMSNormG(W_key · e; norm_key); v = W_value · e.
+        let keyProj = try model.qwen4PLEKeyProj(layer: layer)
+        gemv4.encode(
+            commandBuffer: commandBuffer,
+            weights: keyProj.buffer, weightsOffset: Int(keyProj.offset),
+            scales: keyProj.buffer, scalesOffset: Int(keyProj.scaleOffset),
+            biases: keyProj.buffer, biasesOffset: Int(keyProj.biasOffset),
+            x: pleNgramBuffer, y: pleKeyRawBuffer,
+            m: UInt32(hWidth), n: UInt32(hiddenSize))
+        let normKey = try model.qwen4PLENormKey(layer: layer)
+        ple.encodeRmsnormF16(
+            commandBuffer: commandBuffer,
+            x: pleKeyRawBuffer, weight: normKey.buffer,
+            weightOffset: Int(normKey.offset), out: pleKeyBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount,
+            tokens: 1, eps: epsilon)
+        let valueProj = try model.qwen4PLEValueProj(layer: layer)
+        gemv4.encode(
+            commandBuffer: commandBuffer,
+            weights: valueProj.buffer, weightsOffset: Int(valueProj.offset),
+            scales: valueProj.buffer, scalesOffset: Int(valueProj.scaleOffset),
+            biases: valueProj.buffer, biasesOffset: Int(valueProj.biasOffset),
+            x: pleNgramBuffer, y: pleValueBuffer,
+            m: UInt32(hiddenSize), n: UInt32(hiddenSize))
+
+        // 3. q = RMSNormG(H; norm_query) (S13 kernel via the PLE wrapper).
+        let normQuery = try model.qwen4PLENormQuery(layer: layer)
+        ple.encodeQueryNorm(
+            commandBuffer: commandBuffer,
+            H: hBuffer, weight: normQuery.buffer,
+            weightOffset: Int(normQuery.offset), out: pleQueryBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount,
+            tokens: 1, eps: epsilon)
+
+        // 4. s, G = gate(k, q, v): signed-sqrt per-slice scores, gated value.
+        ple.encodeGate(
+            commandBuffer: commandBuffer,
+            k: pleKeyBuffer, q: pleQueryBuffer, v: pleValueBuffer,
+            s: pleScoreBuffer, G: pleGBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount, tokens: 1)
+
+        // 5. N = RMSNormG(G; norm_conv).
+        let normConv = try model.qwen4PLENormConv(layer: layer)
+        ple.encodeRmsnormF16(
+            commandBuffer: commandBuffer,
+            x: pleGBuffer, weight: normConv.buffer,
+            weightOffset: Int(normConv.offset), out: pleNBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount,
+            tokens: 1, eps: epsilon)
+
+        // 6. H += G + silu(C), C the dilated causal conv of N; the FP32 9-tap
+        //    conv state lives in the cache (zero at the sequence start).
+        let conv = try model.qwen4PLEConv1D(layer: layer)
+        ple.encodeConvAdd(
+            commandBuffer: commandBuffer,
+            N: pleNBuffer, G: pleGBuffer,
+            w: conv.buffer, wOffset: Int(conv.offset),
+            H: hBuffer, C: pleConvOutBuffer,
+            state: cache.pleConvStateBuffer, stateOffset: 0,
+            channels: UInt32(hWidth), tokens: 1)
+
+        // Test-only `H_after_ple`: `H` right after the PLE residual, before
+        // the GR attention inject updates it.
+        if layer == debugInternalsLayer,
+           let blit = commandBuffer.makeBlitCommandEncoder() {
+            blit.copy(from: hBuffer, sourceOffset: 0,
+                      to: hAfterPLESnapshotBuffer, destinationOffset: 0,
+                      size: hWidth * MemoryLayout<Float32>.size)
+            blit.endEncoding()
+        }
+
+        // Test-only PLE internals (C7 golden keys of `layer1_ple.json`,
+        // `ple_`-prefixed; the test maps them back). `ple_out` is derived by
+        // the test as `H_after_ple − H_in` (the kernel folds it into `H`).
+        recordInternals(layer: layer, [
+            "ple_e": pleNgramBuffer,
+            "ple_k": pleKeyBuffer,
+            "ple_v": pleValueBuffer,
+            "ple_q": pleQueryBuffer,
+            "ple_s": pleScoreBuffer,
+            "ple_G": pleGBuffer,
+            "ple_N": pleNBuffer,
+            "ple_C": pleConvOutBuffer,
+            "ple_H_in": hPLEInSnapshotBuffer,
+            "ple_H_after_ple": hAfterPLESnapshotBuffer,
+        ])
     }
 
     // MARK: - Linear layer mixer (step 3)
