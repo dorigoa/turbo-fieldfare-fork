@@ -306,6 +306,17 @@ final class Qwen4ForwardRunner: LogitProducer,
     /// The tap set by a test before the run; production leaves it `nil`.
     internal var debugHiddenTap: HiddenTap?
 
+    /// Test-only (step-8 diagnostic): when non-nil, the hidden tap records
+    /// only the produces at these absolute positions (the runner's `cache`
+    /// position during `produce`); `HiddenTap.rows` then counts the captured
+    /// positions in produce order, not every token. `nil` keeps the steps
+    /// 2–7 behaviour: one row per produce.
+    internal var debugTapPositions: Set<Int>?
+
+    /// Set by `recordHiddenTap` when the current produce captured a row;
+    /// consumed by `finishHiddenTapRow` in position-filter mode.
+    private var pendingTapRow = false
+
     /// The layer whose internal quantities (C7 golden keys) the layer code
     /// records while it runs (steps 3–6); `nil` in production.
     internal var debugInternalsLayer: Int?
@@ -329,6 +340,39 @@ final class Qwen4ForwardRunner: LogitProducer,
     /// the CPU (the hasher), not in a work buffer, so they are recorded here
     /// rather than in `tappedInternals`. `nil` until a tapped PLE runs.
     internal private(set) var tappedNgramRows: [Int]?
+
+    /// Test-only (step 8): the QSA selection of one attention layer at one
+    /// absolute position, copied out of the indexer work buffers.
+    internal struct Qwen4QsaSample {
+        /// The merged block selection, Int32 [512] (score descending, ties
+        /// by lowest block id — the `encodeMerge` total order).
+        internal let blockIds: MTLBuffer
+        /// The merged dense flag, UInt32 [1] (1 when `nc ≤ 512`).
+        internal let dense: MTLBuffer
+        /// Per-slice candidate scores, FP32 [indexerSlices · 512].
+        internal let candScore: MTLBuffer
+        /// Per-slice candidate block ids, UInt32 [indexerSlices · 512].
+        internal let candId: MTLBuffer
+        /// Per-slice candidate counts, UInt32 [indexerSlices].
+        internal let candCount: MTLBuffer
+    }
+
+    /// The (layer, position) key of a captured QSA sample.
+    internal struct Qwen4QsaSampleKey: Hashable {
+        internal let layer: Int
+        internal let position: Int
+    }
+
+    /// Test-only (step 8): the attention layers whose QSA selection is
+    /// captured; empty in production.
+    internal var debugQsaCaptureLayers: Set<Int> = []
+
+    /// Test-only (step 8): the absolute positions at which the QSA selection
+    /// of `debugQsaCaptureLayers` is captured; empty in production.
+    internal var debugQsaCapturePositions: Set<Int> = []
+
+    /// Captured QSA samples keyed by (layer, position); cleared by `reset()`.
+    internal private(set) var tappedQsaSamples: [Qwen4QsaSampleKey: Qwen4QsaSample] = [:]
 
     /// Test-only (steps 3–6): the layer code records its work buffers under
     /// their C7 golden keys when it runs `debugInternalsLayer`. The entries
@@ -751,6 +795,8 @@ final class Qwen4ForwardRunner: LogitProducer,
         tappedHiddenCount = 0
         tappedInternals = [:]
         tappedNgramRows = nil
+        tappedQsaSamples = [:]
+        pendingTapRow = false
     }
 
     /// Runs one token at `position`: embedding → hyper-connection tile →
@@ -1394,6 +1440,16 @@ final class Qwen4ForwardRunner: LogitProducer,
             blockIds: idxBlockIdsBuffer, dense: idxDenseBuffer,
             queries: 1, numSlices: indexerSlices)
 
+        // Test-only (step 8): capture the QSA selection of the captured
+        // layers at the captured positions. The blit is encoded here, in the
+        // same command buffer as the merge, because the indexer work buffers
+        // are reused by the next layer.
+        if debugQsaCaptureLayers.contains(layer),
+           debugQsaCapturePositions.contains(position) {
+            recordQsaSample(layer: layer, position: position,
+                            in: commandBuffer)
+        }
+
         // Attention over the selected positions (dense causal under the
         // budget, the 512 chosen blocks above it): the rotated q reads the
         // KV cache at absolute positions, the output lands pre-gate in
@@ -1696,6 +1752,10 @@ final class Qwen4ForwardRunner: LogitProducer,
         guard let tap = debugHiddenTap,
               tap.points.contains(point),
               tappedHiddenCount < tap.rows else { return }
+        if let filter = debugTapPositions, !filter.contains(cache.position) {
+            return
+        }
+        pendingTapRow = true
         let rowBytes = tapRowBytes(point)
         let source: MTLBuffer
         switch point {
@@ -1727,9 +1787,74 @@ final class Qwen4ForwardRunner: LogitProducer,
     /// `tappedHiddenCount`, the next call writes the following row. Called
     /// once per `produce`.
     func finishHiddenTapRow(count: Int = 1) {
-        guard let tap = debugHiddenTap,
-              tappedHiddenCount + count <= tap.rows else { return }
+        guard let tap = debugHiddenTap else { return }
+        if debugTapPositions != nil {
+            // Position-filter mode: one row per captured produce.
+            guard pendingTapRow, tappedHiddenCount + 1 <= tap.rows else {
+                pendingTapRow = false
+                return
+            }
+            pendingTapRow = false
+            tappedHiddenCount += 1
+            return
+        }
+        guard tappedHiddenCount + count <= tap.rows else { return }
         tappedHiddenCount += count
+    }
+
+    /// Test-only (step 8): copies the indexer work buffers of `layer` at
+    /// `position` into a fresh `Qwen4QsaSample`. The blit is encoded while
+    /// `runAttentionLayer` runs, so the copy lands before the next layer
+    /// overwrites the work buffers; the test reads the samples after the
+    /// command buffer of `produce` completes.
+    private func recordQsaSample(layer: Int, position: Int,
+                                 in commandBuffer: MTLCommandBuffer) {
+        let key = Qwen4QsaSampleKey(layer: layer, position: position)
+        if tappedQsaSamples[key] == nil {
+            let candidateElements = indexerSlices * Qwen4Indexer.topK
+            do {
+                let sample = Qwen4QsaSample(
+                    blockIds: try Self.makeWorkBuffer(
+                        device: ctx.device,
+                        elementCount: Qwen4Indexer.topK,
+                        element: Int32.self, name: "qsaBlockIds"),
+                    dense: try Self.makeWorkBuffer(
+                        device: ctx.device, elementCount: 1,
+                        element: UInt32.self, name: "qsaDense"),
+                    candScore: try Self.makeWorkBuffer(
+                        device: ctx.device, elementCount: candidateElements,
+                        element: Float.self, name: "qsaCandScore"),
+                    candId: try Self.makeWorkBuffer(
+                        device: ctx.device, elementCount: candidateElements,
+                        element: UInt32.self, name: "qsaCandId"),
+                    candCount: try Self.makeWorkBuffer(
+                        device: ctx.device, elementCount: indexerSlices,
+                        element: UInt32.self, name: "qsaCandCount"))
+                tappedQsaSamples[key] = sample
+            } catch {
+                preconditionFailure("QSA sample allocation failed: \(error)")
+            }
+        }
+        guard let sample = tappedQsaSamples[key],
+              let blit = commandBuffer.makeBlitCommandEncoder() else { return }
+        blit.copy(from: idxBlockIdsBuffer, sourceOffset: 0,
+                  to: sample.blockIds, destinationOffset: 0,
+                  size: Qwen4Indexer.topK * MemoryLayout<Int32>.size)
+        blit.copy(from: idxDenseBuffer, sourceOffset: 0,
+                  to: sample.dense, destinationOffset: 0,
+                  size: MemoryLayout<UInt32>.size)
+        blit.copy(from: idxCandScoreBuffer, sourceOffset: 0,
+                  to: sample.candScore, destinationOffset: 0,
+                  size: indexerSlices * Qwen4Indexer.topK
+                        * MemoryLayout<Float>.size)
+        blit.copy(from: idxCandIdBuffer, sourceOffset: 0,
+                  to: sample.candId, destinationOffset: 0,
+                  size: indexerSlices * Qwen4Indexer.topK
+                        * MemoryLayout<UInt32>.size)
+        blit.copy(from: idxCandCountBuffer, sourceOffset: 0,
+                  to: sample.candCount, destinationOffset: 0,
+                  size: indexerSlices * MemoryLayout<UInt32>.size)
+        blit.endEncoding()
     }
 
     // MARK: - Allocation

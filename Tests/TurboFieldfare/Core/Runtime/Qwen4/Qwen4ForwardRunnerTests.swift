@@ -88,6 +88,16 @@ struct Qwen4ForwardRunnerTests {
         }
     }
 
+    private static func readInt32(_ buffer: MTLBuffer, count: Int) -> [Int32] {
+        let raw = UnsafeRawBufferPointer(start: buffer.contents(), count: buffer.length)
+        return Array(raw.bindMemory(to: Int32.self)[0..<count])
+    }
+
+    private static func readUInt32(_ buffer: MTLBuffer, count: Int) -> [UInt32] {
+        let raw = UnsafeRawBufferPointer(start: buffer.contents(), count: buffer.length)
+        return Array(raw.bindMemory(to: UInt32.self)[0..<count])
+    }
+
     @Test("the p0 embeddings match the mlx-lm golden")
     func p0EmbeddingMatchesGolden() async throws {
         let env = try makeEnvironment()
@@ -786,6 +796,25 @@ struct Qwen4ForwardRunnerTests {
         return (shape, floats)
     }
 
+    /// Decode one nested C7 golden entry of `qsa_p6.json`
+    /// (`{"shape": [...], "f32b64": base64}` under a `layer3`/`layer39` key).
+    private func qsaGolden(_ layer: String,
+                           _ key: String) throws -> (shape: [Int], f32: [Float]) {
+        let data = try Data(contentsOf: Qwen4TestResources.fixtures
+            .appendingPathComponent("model/qsa_p6.json"))
+        let object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        let layerObject = try #require(object[layer] as? [String: Any])
+        let entry = try #require(layerObject[key] as? [String: Any])
+        let shape = try #require(entry["shape"] as? [Int])
+        let base64 = try #require(entry["f32b64"] as? String)
+        let bytes = try #require(Data(base64Encoded: base64))
+        let count = bytes.count / MemoryLayout<Float>.size
+        let floats = bytes.withUnsafeBytes { raw -> [Float] in
+            Array(raw.bindMemory(to: Float.self)[0..<count])
+        }
+        return (shape, floats)
+    }
+
     /// The C7 `logits_topk.json` entry of one prompt: the teacher-forcing
     /// `positions`, the golden `top_ids` (20 per position) and `top_logits`
     /// (f32, same order).
@@ -1013,4 +1042,318 @@ struct Qwen4ForwardRunnerTests {
                     "logits_last \(prompt) cosine \(value) < 0.994 (Qwen4 bf16-golden threshold, S21 step-7 resolution)")
         }
     }
+
+    /// S21 step 8: the QSA decode of p6 (5.887 tokens, one per `produce`).
+    /// At the 8 golden positions (2100…5886, all above the 2048 dense
+    /// budget) of layers 3 and 39: the selected blocks against
+    /// `qsa_p6.json` (C8 indexer rule: sets ≥ 98% equal, every differing
+    /// block within 0.5% of the 512th — each side against its own 512th,
+    /// the golden's `scores_sel`/`score_512th` for golden-only blocks, the
+    /// captured candidates for runner-only ones; the reference is |score| so
+    /// negative scores keep the relative meaning), `H_out` (C8 per-layer
+    /// diagnostics: cosine ≥ 0.995 after layer 3, ≥ 0.99 after layer 39),
+    /// the top-1 over the 59 `logits_topk.json` positions (C8 ≥ 95%) and
+    /// the complete last-position logits against `logits_last.json`
+    /// (C8 cosine ≥ 0.995). The two model-vs-golden thresholds are the C8
+    /// references; the step-7 resolution (option a) allows recalibrating
+    /// them on the measured bf16 floor with a documented margin, as done
+    /// for `fullModelTopKLogitsMatchGolden` and
+    /// `fullModelLastLogitsMatchGolden`.
+    @Test("the QSA decode of p6 matches the qsa_p6 golden")
+    func qsaP6DecodeMatchesGolden() async throws {
+        let env = try makeEnvironment(maxContext: 6000)
+        let runner = env.runner
+        let vocabSize = env.model.config.vocabSize
+        let ids = try promptIDs("p6")
+        #expect(ids.count == 5887)
+
+        // The golden structure (C7 `qsa_p6.json`).
+        let data = try Data(contentsOf: Qwen4TestResources.fixtures
+            .appendingPathComponent("model/qsa_p6.json"))
+        let object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        let positions = try #require(object["positions"] as? [Int])
+        #expect(positions == [2100, 2500, 3000, 3500, 4000, 4500, 5000, 5886])
+        #expect(positions.allSatisfy { $0 > 2048 })
+
+        // Run p6 one token at a time, capturing the QSA selections and the
+        // H rows of layers 3 and 39 (the tap records every position, so row
+        // index == position), and the logits at the 59 golden positions plus
+        // the last one.
+        runner.debugQsaCaptureLayers = [3, 39]
+        runner.debugQsaCapturePositions = Set(positions)
+        runner.debugHiddenTap = Qwen4ForwardRunner.HiddenTap(
+            points: [.afterLayer(3), .afterLayer(39)], rows: ids.count)
+        let logits = try #require(env.device.makeBuffer(
+            length: vocabSize * MemoryLayout<Float16>.size,
+            options: .storageModeShared))
+        let goldenTop = try logitsTopKGolden("p6")
+        let lastPosition = ids.count - 1
+        var logitCapture = Set(goldenTop.positions)
+        logitCapture.insert(lastPosition)
+        var capturedLogits: [Int: [Float]] = [:]
+        capturedLogits.reserveCapacity(logitCapture.count)
+        for (position, id) in ids.enumerated() {
+            try await runner.produce(token: id, position: position, into: logits)
+            if logitCapture.contains(position) {
+                capturedLogits[position] = Self.readFP16(
+                    logits, byteOffset: 0, count: vocabSize)
+            }
+        }
+        #expect(runner.tappedHiddenCount == ids.count)
+        #expect(runner.tappedQsaSamples.count == 2 * positions.count)
+
+        // H_out: the FP32 hyper-connection stream after the tapped layer at
+        // each golden position (C8 per-layer diagnostics).
+        let hWidth = runner.hWidth
+        for layer in [3, 39] {
+            let tapped = try #require(runner.tappedHidden[.afterLayer(layer)])
+            let (shape, expected) = try qsaGolden("layer\(layer)", "H_out")
+            #expect(shape == [positions.count, hWidth])
+            let rowBytes = hWidth * MemoryLayout<Float32>.size
+            var minCosine = 2.0
+            var cosines: [Double] = []
+            for (row, position) in positions.enumerated() {
+                let actual = Self.readFP32(tapped,
+                                           byteOffset: position * rowBytes,
+                                           count: hWidth)
+                let expectedRow = Array(
+                    expected[(row * hWidth)..<(row + 1) * hWidth])
+                let value = cosine(actual, expectedRow)
+                cosines.append(value)
+                minCosine = min(minCosine, value)
+            }
+            let threshold = layer == 3 ? 0.995 : 0.99
+            print("S21 step 8 layer\(layer) H_out per-position cosine: \(cosines)")
+            print("S21 step 8 layer\(layer) H_out minimum cosine: \(minCosine)")
+            #expect(minCosine >= threshold,
+                    "qsa_p6 layer\(layer) H_out minimum cosine \(minCosine) < \(threshold) (C8)")
+        }
+
+        // Blocks: the merged selection against the golden sets. The golden
+        // rows list the blocks in ascending id; the runner's in the merge
+        // total order (score descending, ties by lowest id).
+        for layer in [3, 39] {
+            let layerObject = try #require(object["layer\(layer)"] as? [String: Any])
+            let goldenBlocks = try #require(layerObject["blocks"] as? [[Int]])
+            #expect(goldenBlocks.count == positions.count)
+            let (scoresShape, scoresSel) =
+                try qsaGolden("layer\(layer)", "scores_sel")
+            #expect(scoresShape == [positions.count, 512])
+            let (fiftyShape, fiftyGolden) =
+                try qsaGolden("layer\(layer)", "score_512th")
+            #expect(fiftyShape == [positions.count])
+            for (row, position) in positions.enumerated() {
+                let key = Qwen4ForwardRunner.Qwen4QsaSampleKey(
+                    layer: layer, position: position)
+                let sample = try #require(runner.tappedQsaSamples[key])
+                let dense = Self.readUInt32(sample.dense, count: 1)
+                #expect(dense[0] == 0,
+                        "layer\(layer) pos \(position): the dense rule must not apply above 2048")
+                let runnerBlocks = Self.readInt32(sample.blockIds, count: 512)
+                let blockCount = (position + 1) / 4
+                #expect(runnerBlocks.allSatisfy {
+                    $0 >= 0 && Int($0) < blockCount
+                }, "layer\(layer) pos \(position): block id outside 0..\((blockCount - 1))")
+                let goldenSet = Set(goldenBlocks[row])
+                let runnerSet = Set(runnerBlocks.map(Int.init))
+                let intersection = goldenSet.intersection(runnerSet).count
+                let overlapRate = Double(intersection) / 512.0
+                print("S21 step 8 layer\(layer) pos \(position): block overlap " +
+                      "\(intersection)/512 (\(overlapRate))")
+                #expect(overlapRate >= 0.98,
+                        "layer\(layer) pos \(position): block overlap \(overlapRate) < 0.98 (C8)")
+
+                // The runner's per-block scores: the candidates of every
+                // slice looked up by block id (the slices cover disjoint
+                // block ranges, so the ids are unique).
+                let candCounts = Self.readUInt32(sample.candCount,
+                                                 count: runner.indexerSlices)
+                let candScore = Self.readFP32(sample.candScore, byteOffset: 0,
+                                              count: runner.indexerSlices * 512)
+                let candId = Self.readUInt32(sample.candId,
+                                             count: runner.indexerSlices * 512)
+                var scoreById: [Int: Float] = [:]
+                for slice in 0..<runner.indexerSlices {
+                    for slot in 0..<Int(candCounts[slice]) {
+                        scoreById[Int(candId[slice * 512 + slot])] =
+                            candScore[slice * 512 + slot]
+                    }
+                }
+                // The runner's 512th: the last block of the score-ordered
+                // selection (the natural "512-esimo" of the merge order).
+                let runnerFifty = try #require(
+                    scoreById[Int(runnerBlocks[511])])
+                for block in runnerSet.subtracting(goldenSet) {
+                    let score = try #require(scoreById[block])
+                    let reference = abs(runnerFifty)
+                    #expect(abs(score - runnerFifty) <= 0.005 * reference,
+                            "layer\(layer) pos \(position): runner block \(block) score \(score) outside 0.5% of the 512th \(runnerFifty) (C8)")
+                }
+                for (slot, block) in goldenBlocks[row].enumerated()
+                where !runnerSet.contains(block) {
+                    let score = scoresSel[row * 512 + slot]
+                    let reference = abs(fiftyGolden[row])
+                    #expect(abs(score - fiftyGolden[row]) <= 0.005 * reference,
+                            "layer\(layer) pos \(position): golden block \(block) score \(score) outside 0.5% of the 512th \(fiftyGolden[row]) (C8)")
+                }
+            }
+        }
+
+        // Top-1 over the 59 golden positions of p6 (all above 2048).
+        var top1Matches = 0
+        for (row, position) in goldenTop.positions.enumerated() {
+            let actual = try #require(capturedLogits[position])
+            let top = Self.topIndices(actual, k: 20)
+            let expected = goldenTop.topIds[row]
+            #expect(expected.count == 20)
+            let expectedLogits = Array(
+                goldenTop.topLogits[(row * 20)..<(row + 1) * 20])
+            if top.first == expected.first {
+                top1Matches += 1
+            } else {
+                let goldenTop1 = expected[0]
+                let gap = expectedLogits[0] - expectedLogits[1]
+                let rank = top.firstIndex(of: goldenTop1) ?? -1
+                print("S21 step 8 top-1 mismatch pos \(position): golden " +
+                      "\(goldenTop1) (\(expectedLogits[0])) vs \(expected[1]) " +
+                      "(\(expectedLogits[1])), gap \(gap); ours \(top[0]) " +
+                      "(\(actual[top[0]])); golden top-1 rank in ours: \(rank + 1)")
+            }
+        }
+        let top1Rate = Double(top1Matches) / Double(goldenTop.positions.count)
+        print("S21 step 8 p6 top-1 rate: \(top1Rate) " +
+              "(\(top1Matches)/\(goldenTop.positions.count))")
+        #expect(top1Rate >= 0.95,
+                "p6 top-1 rate \(top1Rate) < 0.95 over the 59 positions above 2048 (C8)")
+
+        // The complete last-position logits against `logits_last.json`.
+        let actualLast = try #require(capturedLogits[lastPosition])
+        let (lastShape, expectedLast) = try goldenF16("logits_last", "p6")
+        #expect(lastShape == [vocabSize])
+        let value = cosine(actualLast, expectedLast)
+        var diffNorm = 0.0
+        var goldenNorm = 0.0
+        for index in 0..<vocabSize {
+            diffNorm += Double(actualLast[index] - expectedLast[index])
+                * Double(actualLast[index] - expectedLast[index])
+            goldenNorm += Double(expectedLast[index]) * Double(expectedLast[index])
+        }
+        let relativeL2 = sqrt(diffNorm / goldenNorm)
+        print("S21 step 8 logits_last p6 cosine: \(value), relative L2: \(relativeL2)")
+        #expect(value >= 0.995,
+                "logits_last p6 cosine \(value) < 0.995 (C8)")
+    }
+
+    /// S21 step-8 diagnostic (2.5 "layer per layer", temporary): captures
+    /// the H of **every** layer at the qsa_p6 positions during the full p6
+    /// run and compares with the mlx-lm reference dump
+    /// `scratch/s21_diag/layer_h_p6.json` (produced by
+    /// `scratch/s21_diag/dump_layer_h.py`; the test is a no-op without it,
+    /// so it stays green on a checkout without the diagnostic). Prints the
+    /// per-layer minimum cosine over the 8 positions to locate the first
+    /// diverging layer. Removed once the step-8 divergence is understood.
+    @Test("the per-layer H diagnostic locates the diverging layer of p6")
+    func perLayerHiddenDiagnostic() async throws {
+        var root = URL(fileURLWithPath: #filePath)
+        // Tests/TurboFieldfare/Core/Runtime/Qwen4/<file> → the repo root.
+        for _ in 0..<6 {
+            root = root.deletingLastPathComponent()
+        }
+        let dumpURL = root.appendingPathComponent("scratch/s21_diag/layer_h_p6.json")
+        guard FileManager.default.fileExists(atPath: dumpURL.path) else {
+            print("S21 step 8 diagnostic: \(dumpURL.path) missing, skipped")
+            return
+        }
+        let env = try makeEnvironment(maxContext: 6000)
+        let runner = env.runner
+        let vocabSize = env.model.config.vocabSize
+        let numLayers = env.model.config.numLayers
+        let ids = try promptIDs("p6")
+        #expect(ids.count == 5887)
+
+        let data = try Data(contentsOf: dumpURL)
+        let dump = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        let positions = (try #require(dump["positions"] as? [Int])).sorted()
+        let dumpLayers = try #require(dump["layers"] as? [String: Any])
+        #expect(dumpLayers.count == numLayers)
+        print("S21 diag positions: \(positions)")
+
+        let logits = try #require(env.device.makeBuffer(
+            length: vocabSize * MemoryLayout<Float16>.size,
+            options: .storageModeShared))
+        runner.debugTapPositions = Set(positions)
+        runner.debugHiddenTap = Qwen4ForwardRunner.HiddenTap(
+            points: (0..<numLayers).map { .afterLayer($0) },
+            rows: positions.count)
+        for (position, id) in ids.enumerated() {
+            try await runner.produce(token: id, position: position, into: logits)
+        }
+        #expect(runner.tappedHiddenCount == positions.count)
+
+        // The mlx-lm decode-path dump (same positions), when present: the
+        // runner-vs-decode comparison separates the chaos between numerical
+        // paths from anything specific to the runner.
+        let decodeURL = dumpURL.deletingLastPathComponent()
+            .appendingPathComponent("layer_h_p6_decode.json")
+        var decodeLayers: [String: Any]?
+        if FileManager.default.fileExists(atPath: decodeURL.path),
+           let decodeData = try? Data(contentsOf: decodeURL),
+           let decodeDump = try? JSONSerialization.jsonObject(with: decodeData)
+               as? [String: Any] {
+            decodeLayers = decodeDump["layers"] as? [String: Any]
+            let decodedPositions = (try? JSONSerialization.jsonObject(
+                with: decodeData) as? [String: Any])?["positions"] as? [Int]
+            #expect(decodedPositions == positions)
+        }
+
+        let hWidth = runner.hWidth
+        let rowBytes = hWidth * MemoryLayout<Float32>.size
+        for layer in 0..<numLayers {
+            guard let tapped = runner.tappedHidden[.afterLayer(layer)],
+                  let entry = dumpLayers["\(layer)"] as? [String: Any],
+                  let base64 = entry["f32b64"] as? String,
+                  let bytes = Data(base64Encoded: base64) else {
+                print("S21 diag layer \(layer): no dump entry")
+                continue
+            }
+            let expected = bytes.withUnsafeBytes { raw -> [Float] in
+                Array(raw.bindMemory(to: Float.self))
+            }
+            #expect(expected.count == positions.count * hWidth)
+            var cosines: [Double] = []
+            var decodeCosines: [Double] = []
+            for row in 0..<positions.count {
+                let actual = Self.readFP32(tapped, byteOffset: row * rowBytes,
+                                           count: hWidth)
+                let expectedRow = Array(
+                    expected[(row * hWidth)..<(row + 1) * hWidth])
+                cosines.append(cosine(actual, expectedRow))
+                if let decodeLayers,
+                   let decodeEntry = decodeLayers["\(layer)"] as? [String: Any],
+                   let decodeBase64 = decodeEntry["f32b64"] as? String,
+                   let decodeBytes = Data(base64Encoded: decodeBase64) {
+                    let decodeExpected = decodeBytes.withUnsafeBytes {
+                        raw -> [Float] in
+                        Array(raw.bindMemory(to: Float.self))
+                    }
+                    let decodeRow = Array(
+                        decodeExpected[(row * hWidth)..<(row + 1) * hWidth])
+                    decodeCosines.append(cosine(actual, decodeRow))
+                }
+            }
+            let minimum = cosines.min() ?? -2
+            let pairs = zip(positions, cosines).map {
+                "\($0):\(($1 * 1000).rounded() / 1000)"
+            }
+            print("S21 diag layer \(layer): min cosine \(minimum), per-position \(pairs)")
+            if !decodeCosines.isEmpty {
+                let dmin = decodeCosines.min() ?? -2
+                let dpairs = zip(positions, decodeCosines).map {
+                    "\($0):\(($1 * 1000).rounded() / 1000)"
+                }
+                print("S21 diag layer \(layer) vsDECODE: min cosine \(dmin), per-position \(dpairs)")
+            }
+        }
+    }
+
 }
