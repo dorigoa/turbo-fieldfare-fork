@@ -162,3 +162,53 @@ Firme senza argomenti di default (`xOffset: Int = 0` ecc.): buffer = `MTLBuffer`
   `debugStopAfterLayer = 3`; `hidden_p0 → layer3` con tap `.afterLayer(3)`.
 - `recordInternals` fa merge: il GR attn (layer 3) contribuisce `gr_attn_*`,
   l'attention le sue chiavi, il MoE `gr_mlp_*`/`router_*`/`*_out`/`H_out`.
+
+## Note per il passo 7
+
+- Passo 6 fatto (commit 44dd47b): il loop di `produce` dirama su
+  `cfg.fullAttentionLayerMask[layer]`: `runAttentionLayer(commandBuffer:
+  layer:position:)` (nuova, privata, generica per layer) oppure
+  `runLinearLayerMixer`; `implementedLayerCount` vale **4** (layer 0–2
+  lineari con PLE al 1, layer 3 attention). Il passo 7 deve solo alzare il
+  contatore a `cfg.numLayers` (riga nell'`init`): loop e percorso
+  attention sono già generici — tutti i pesi escono da `try model.qwen4…
+  (layer:)` e lo stato per-layer vive solo nella cache. `runPLE` resta
+  condizionato a `qwen4.pleLayer` (layer 1).
+- Il GR attention è estratto in `runAttentionGR(commandBuffer:layer:)`
+  (condiviso dai due percorsi; registra `gr_attn_n/d/x/inj`).
+- Kernel in `init`: `rope: Qwen4Rope`, `indexer: Qwen4Indexer`,
+  `qwen4Attn: Qwen4Attention`, `qwenAttn: QwenAttention` (Qwen3.6 riusati:
+  `encodeSplitQG`, `encodeKVWrite`, `encodeGate`; `QwenNorms.encodePerHead`
+  `.plain` con pesi BF16).
+- Buffer attention (init, una riga decode): `positionsBuffer` UInt32 [1]
+  (scritta su CPU a ogni `produce`), `attnQGBuffer` FP16 [8192],
+  `attnQBuffer`/`attnGateBuffer`/`attnQNormedBuffer`/`attnOutBuffer`/
+  `attnGatedBuffer` FP16 [4096], `attnKBuffer`/`attnVBuffer`/
+  `attnKNormedBuffer` FP16 [512], snapshot test-only
+  `attnQPreRopeSnapshotBuffer`/`attnKPreRopeSnapshotBuffer` (q/k dopo
+  norma, prima del RoPE in place). Indexer: `idxUBuffer` FP16 [640],
+  `idxQBuffer` FP32 [512], `idxCandScoreBuffer` FP32 / `idxCandIdBuffer`
+  UInt32 [indexerSlices·512], `idxCandCountBuffer` UInt32
+  [indexerSlices], `idxBlockIdsBuffer` Int32 [512], `idxDenseBuffer`
+  UInt32 [1]. `indexerSlices = ceil(ceil(maxContext/4)/512)` (1 con
+  maxContext 2048): il passo 8 non deve cambiarlo.
+- Norme indexer BF16 nel `.gturbo`, FP32 per i kernel S17: convertite
+  all'`init` (`indexerQNormWeights`/`indexerKNormWeights` `[Int:
+  MTLBuffer]`, helper `fp32CopyOfBF16`; errore nuovo
+  `Qwen4RunnerError.unexpectedDtype`).
+- Cache: KV a base di slot (offset 0) in `kBuffers/vBuffers[attentionSlot
+  [layer]!]` con `kvStart = position`, `posStride` 512, `headStride` 256;
+  block keys in `blockKeyBuffers[slot]` all'indice assoluto n; coda grezza
+  in `rawKeyQueueBuffer` a `rawKeyQueueByteOffset(layer:)`. I kernel
+  indicizzano posizioni assolute: MAI offset dipendenti dalla posizione.
+- Regola densa senza branch CPU (select/merge/attention la derivano dalla
+  posizione). Il QSA del passo 8 è lo stesso codice;
+  `encodeSparseAttention` divide il decode su `positionBudget` (default
+  `maxPositions` 2051).
+- Internals attention con i nomi golden senza prefisso (`q`, `gate`, `k`,
+  `v`, `q_rope`, `k_rope`, `idx_q`, `idx_kraw` = ultimi 128 elementi di
+  `idxUBuffer`, `attn_out`, `gated`, `mixer_out` = `layerOutputBuffer`;
+  `H_out` dal MoE; `idx_block_keys` dalla cache).
+- Test passo 6 (tutti ≥ 0.99995): prefisso per `layer3_internals.json`;
+  run unico con tap `.afterLayer(3)` per `hidden_p0 → layer3`;
+  `idx_block_keys` = blocco 0 da `cache.blockKeyBuffers[slot]`.
