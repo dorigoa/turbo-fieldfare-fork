@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Metal
 
 /// `ngram/layout.json` of a Qwen4 `.gturbo` (C5, D8): the D8 record
 /// constants, the 3.5 hash constants and the row count of every head table.
@@ -31,6 +32,12 @@ public enum Qwen4NgramStoreError: Error, CustomStringConvertible {
     case headNotRegularFile(head: Int, path: String)
     case headSizeMismatch(head: Int, path: String, expected: UInt64, actual: UInt64)
     case readAheadDisableFailed(head: Int, path: String, errno: Int32)
+    case tokenRowMismatch(token: Int, count: Int, expected: Int)
+    case rowOutOfRange(head: Int, row: UInt64, limit: UInt64)
+    case fetchBufferTooSmall(expectedBytes: Int, actualBytes: Int)
+    case preadFailed(head: Int, row: UInt64, errno: Int32)
+    case shortRead(head: Int, row: UInt64, filled: Int)
+    case fetchScratchAllocFailed(bytes: Int, errno: Int32)
 
     public var description: String {
         switch self {
@@ -49,7 +56,57 @@ public enum Qwen4NgramStoreError: Error, CustomStringConvertible {
             return "n-gram head \(head) at \(path) is \(state): expected \(expected) bytes (rows × 72), got \(actual)"
         case .readAheadDisableFailed(let head, let path, let error):
             return "n-gram head \(head) at \(path): F_RDAHEAD disable failed, errno \(error)"
+        case .tokenRowMismatch(let token, let count, let expected):
+            return "n-gram fetch token \(token) has \(count) rows, expected one per head (\(expected))"
+        case .rowOutOfRange(let head, let row, let limit):
+            return "n-gram row \(row) of head \(head) is out of range (limit \(limit))"
+        case .fetchBufferTooSmall(let expectedBytes, let actualBytes):
+            return "n-gram fetch buffer holds \(actualBytes) bytes, expected at least \(expectedBytes) (tokens × 2048 FP16)"
+        case .preadFailed(let head, let row, let error):
+            return "pread of n-gram head \(head) row \(row) failed: errno \(error)"
+        case .shortRead(let head, let row, let filled):
+            return "pread of n-gram head \(head) row \(row) returned \(filled) of 72 bytes (end of file?)"
+        case .fetchScratchAllocFailed(let bytes, let error):
+            return "posix_memalign of \(bytes) n-gram scratch bytes failed: errno \(error)"
         }
+    }
+}
+
+/// Collects the first error thrown by a `fetch` pread task.
+private final class FetchErrorBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: (any Error)?
+
+    func record(_ error: any Error) {
+        lock.lock()
+        if stored == nil { stored = error }
+        lock.unlock()
+    }
+
+    var firstError: (any Error)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+    }
+}
+
+/// Read, byte, and time counters of a `Qwen4NgramStore` (D8: "Tempo e
+/// conteggio delle letture nei contatori di I/O"). Same shape the expert
+/// streamer reports (`ExpertIOAdviceResult`: calls/bytes/nanos); the runner
+/// aggregates them into its own I/O totals (`totalIoNanos` and friends) the
+/// way it does for routed-expert reads.
+public struct Qwen4NgramIOCounters: Sendable, Equatable {
+    /// Number of 72-byte records read.
+    public private(set) var reads: UInt64 = 0
+    /// Bytes read from the tables (always `reads × 72`).
+    public private(set) var bytes: UInt64 = 0
+    /// Wall nanoseconds spent inside `fetch`, pread and dequantize included.
+    public private(set) var nanoseconds: UInt64 = 0
+
+    mutating func record(reads: UInt64, bytes: UInt64, nanoseconds: UInt64) {
+        self.reads &+= reads
+        self.bytes &+= bytes
+        self.nanoseconds &+= nanoseconds
     }
 }
 
@@ -75,6 +132,19 @@ public final class Qwen4NgramStore: @unchecked Sendable {
 
     private let fds: [Int32]
     private let paths: [String]
+
+    /// Serializes `fetch` calls (the scratch buffers are store-owned) and
+    /// guards them; the pread fan-out inside one fetch still runs in
+    /// parallel over disjoint scratch ranges.
+    private let fetchLock = NSLock()
+    private var recordScratch: UnsafeMutableRawPointer?
+    private var recordScratchBytes = 0
+    private var valueScratch: UnsafeMutableRawPointer?
+    private var valueScratchCount = 0
+
+    /// Guards the I/O counters.
+    private let lock = NSLock()
+    private var counters = Qwen4NgramIOCounters()
 
     /// Opens and validates the sixteen head tables under `ngramDirectory`
     /// (the `ngram/` folder of a `.gturbo`). Throws
@@ -151,11 +221,215 @@ public final class Qwen4NgramStore: @unchecked Sendable {
 
     deinit {
         fds.forEach { _ = close($0) }
+        free(recordScratch)
+        free(valueScratch)
     }
 
     /// The path head `h` was opened from (diagnostics).
     public func path(head: Int) -> String {
         paths[head]
+    }
+
+    /// Cumulative read, byte, and time counters (D8); see
+    /// `Qwen4NgramIOCounters`.
+    public var ioCounters: Qwen4NgramIOCounters {
+        lock.lock()
+        defer { lock.unlock() }
+        return counters
+    }
+
+    /// Resets the counters (a new generation, e.g. a new run).
+    public func resetIOCounters() {
+        lock.lock()
+        defer { lock.unlock() }
+        counters = Qwen4NgramIOCounters()
+    }
+
+    // MARK: - Reading (D8, S19 step 2)
+
+    /// One 72-byte record: the packed bytes of row `row` of head `head`
+    /// exactly as stored (D8: row `r` at offset `r · 72`). Sequential; the
+    /// bulk path is `fetch(rows:into:)`.
+    public func readRecord(head: Int, row: UInt64) throws -> [UInt8] {
+        try validateRow(head: head, row: row)
+        var record = [UInt8](repeating: 0, count: Qwen4NgramRecord.recordBytes)
+        try record.withUnsafeMutableBufferPointer { buffer in
+            try self.readRecord(head: head,
+                                row: row,
+                                into: buffer.baseAddress!,
+                                count: buffer.count)
+        }
+        return record
+    }
+
+    /// Reads `T` tokens × 16 heads of n-gram rows, dequantizes them
+    /// (S16 `Qwen4NgramRecord`), and writes the FP16 `e` rows of 3.5 "PLE"
+    /// — `concat_h dequant(T_h)[r_h]`, 2048 FP16 per token, head `h` at
+    /// `[h · 128, (h + 1) · 128)` — into `buffer` (`[T][2048]`, shared
+    /// storage).
+    ///
+    /// `rows[t][h]` is the row of head `h` for token `t`, already hashed on
+    /// the CPU (D8). The 72-byte `pread`s run in parallel: one task per head
+    /// for small `T`, one task per (token, head) pair once `T` is large
+    /// (`parallelPairThreshold` tokens). No cache of its own (U8): every
+    /// call reads the tables; reads, bytes, and time land in `ioCounters`.
+    public func fetch(rows: [[UInt64]], into buffer: MTLBuffer) throws {
+        let tokenCount = rows.count
+        let headCount = Qwen4NgramHasher.headCount
+        for (token, tokenRows) in rows.enumerated() {
+            guard tokenRows.count == headCount else {
+                throw Qwen4NgramStoreError.tokenRowMismatch(
+                    token: token, count: tokenRows.count, expected: headCount)
+            }
+            for (head, row) in tokenRows.enumerated() {
+                try validateRow(head: head, row: row)
+            }
+        }
+        guard tokenCount > 0 else { return }
+
+        let recordBytes = Qwen4NgramRecord.recordBytes
+        let rowDim = Qwen4NgramRecord.rowDim
+        let rowBytesPerToken = headCount * rowDim * MemoryLayout<Float16>.size
+        let expectedBytes = tokenCount * rowBytesPerToken
+        guard buffer.length >= expectedBytes else {
+            throw Qwen4NgramStoreError.fetchBufferTooSmall(
+                expectedBytes: expectedBytes, actualBytes: buffer.length)
+        }
+
+        // Scratch: packed records then FP32 values, store-owned and grown
+        // under `fetchLock`, so one fetch at a time owns them.
+        fetchLock.lock()
+        defer { fetchLock.unlock() }
+        let neededRecordBytes = tokenCount * headCount * recordBytes
+        let neededValueCount = tokenCount * headCount * rowDim
+        if recordScratchBytes < neededRecordBytes {
+            free(recordScratch)
+            var raw: UnsafeMutableRawPointer?
+            let result = posix_memalign(&raw, 64, neededRecordBytes)
+            guard result == 0, let raw else {
+                throw Qwen4NgramStoreError.fetchScratchAllocFailed(
+                    bytes: neededRecordBytes, errno: result)
+            }
+            recordScratch = raw
+            recordScratchBytes = neededRecordBytes
+        }
+        if valueScratchCount < neededValueCount {
+            free(valueScratch)
+            var raw: UnsafeMutableRawPointer?
+            let result = posix_memalign(&raw, 64,
+                                        neededValueCount * MemoryLayout<Float>.size)
+            guard result == 0, let raw else {
+                throw Qwen4NgramStoreError.fetchScratchAllocFailed(
+                    bytes: neededValueCount * MemoryLayout<Float>.size,
+                    errno: result)
+            }
+            valueScratch = raw
+            valueScratchCount = neededValueCount
+        }
+        nonisolated(unsafe) let records = recordScratch!
+            .assumingMemoryBound(to: UInt8.self)
+        nonisolated(unsafe) let values = valueScratch!
+            .assumingMemoryBound(to: Float.self)
+
+        let started = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        // Parallel pread: per head when T is small, per (token, head) pair
+        // when T is large enough that per-head tasks would serialize too
+        // many 72 B reads each. Tasks write disjoint 72 B scratch ranges.
+        let errorBox = FetchErrorBox()
+        nonisolated(unsafe) let rowsCopy = rows
+        if tokenCount >= Self.parallelPairThreshold {
+            DispatchQueue.concurrentPerform(iterations: tokenCount * headCount) { pair in
+                let token = pair / headCount
+                let head = pair % headCount
+                do {
+                    try self.readRecord(head: head,
+                                        row: rowsCopy[token][head],
+                                        into: records + pair * recordBytes,
+                                        count: recordBytes)
+                } catch {
+                    errorBox.record(error)
+                }
+            }
+        } else {
+            DispatchQueue.concurrentPerform(iterations: headCount) { head in
+                for token in 0..<tokenCount {
+                    let pair = token * headCount + head
+                    do {
+                        try self.readRecord(head: head,
+                                            row: rowsCopy[token][head],
+                                            into: records + pair * recordBytes,
+                                            count: recordBytes)
+                    } catch {
+                        errorBox.record(error)
+                    }
+                }
+            }
+        }
+        if let firstError = errorBox.firstError { throw firstError }
+
+        // Dequantize the contiguous scratch (S16 reference decode) and
+        // write FP16 in destination order: pair t · 16 + h is exactly
+        // token t, head h of the [T][2048] layout.
+        let valueBuffer = UnsafeMutableBufferPointer<Float>(
+            start: values, count: neededValueCount)
+        Qwen4NgramRecord.decode(
+            records: UnsafeRawBufferPointer(start: records,
+                                            count: neededRecordBytes),
+            count: tokenCount * headCount,
+            into: valueBuffer)
+        let destination = buffer.contents()
+            .assumingMemoryBound(to: UInt16.self)
+        for pair in 0..<(tokenCount * headCount) {
+            for j in 0..<rowDim {
+                destination[pair * rowDim + j] =
+                    Float16(values[pair * rowDim + j]).bitPattern
+            }
+        }
+
+        let elapsed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - started
+        let reads = UInt64(tokenCount) * UInt64(headCount)
+        lock.lock()
+        counters.record(reads: reads,
+                        bytes: reads * UInt64(recordBytes),
+                        nanoseconds: elapsed)
+        lock.unlock()
+    }
+
+    /// Rows per fetch above which the pread fan-out switches from one task
+    /// per head to one task per (token, head) pair (S19 step 2).
+    static let parallelPairThreshold = 64
+
+    private func validateRow(head: Int, row: UInt64) throws {
+        guard head >= 0, head < rowLimits.count else {
+            throw Qwen4NgramStoreError.rowOutOfRange(head: head, row: row, limit: 0)
+        }
+        guard row < rowLimits[head] else {
+            throw Qwen4NgramStoreError.rowOutOfRange(
+                head: head, row: row, limit: rowLimits[head])
+        }
+    }
+
+    private func readRecord(head: Int,
+                            row: UInt64,
+                            into destination: UnsafeMutablePointer<UInt8>,
+                            count: Int) throws {
+        precondition(count == Qwen4NgramRecord.recordBytes)
+        var filled = 0
+        while filled < count {
+            let readCount = pread(fds[head],
+                                  destination.advanced(by: filled),
+                                  count - filled,
+                                  off_t(row) * off_t(Qwen4NgramRecord.recordBytes) + off_t(filled))
+            if readCount < 0 {
+                throw Qwen4NgramStoreError.preadFailed(
+                    head: head, row: row, errno: errno)
+            }
+            if readCount == 0 {
+                throw Qwen4NgramStoreError.shortRead(
+                    head: head, row: row, filled: filled)
+            }
+            filled += readCount
+        }
     }
 
     // MARK: - Validation against the pinned constants (3.5, D8, C5)
