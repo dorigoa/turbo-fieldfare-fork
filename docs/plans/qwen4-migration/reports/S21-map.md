@@ -213,24 +213,22 @@ Firme senza argomenti di default (`xOffset: Int = 0` ecc.): buffer = `MTLBuffer`
   run unico con tap `.afterLayer(3)` per `hidden_p0 → layer3`;
   `idx_block_keys` = blocco 0 da `cache.blockKeyBuffers[slot]`.
 
-## Note dal passo 7 (BLOCCATA — ripresa dopo la decisione utente)
+## Note dal passo 7 (completato; block risolto il 2026-12-11)
 
 - Passo 7 implementato (commit 9b371f5): `implementedLayerCount =
   cfg.numLayers` (unica modifica al runner; loop/attention/MoE/PLE erano
   già generici). Modello completo deterministico, `reset()` ok.
-- BLOCCATA sulle sole soglie C8 «modello contro i golden»: `logits_last`
-  p0 0.996699 / p1 0.994994 (< 0.999), top-1 p0–p5 95/101 = 94.06%
-  (< 98%). Tutti i golden per-layer passano (layer39 0.994816 ≥ 0.99,
-  mixer 0.995543 ≥ 0.99, internals 0/1/3 ≥ 0.99998). Dossier completo e
-  opzioni in `reports/S21.md` → «Problemi aperti»: la ripresa richiede la
-  decisione dell'utente (soglie Qwen4 dedicate ai golden bf16, oppure
-  altre direzioni). NON provare a «correggere» il runner per inseguire
-  0.999/98%: il floor è il rumore bf16 accumulato dei golden di S9
-  (precedente Qwen3.6 S19: 0.998 approvata dall'utente il 2026-11-11).
-- Test nuovi (`Qwen4ForwardRunnerTests.swift`): `fullModelHiddenMatchesGolden`
-  (passa), `fullModelTopKLogitsMatchGolden` e
-  `fullModelLastLogitsMatchGolden` (rosse di proposito con le soglie C8
-  invariate). Helper: `goldenF16` (decode `f16b64`), `logitsTopKGolden`
+- Il block sulle soglie C8 «modello contro i golden» è RISOLTO (2026-12-11)
+  con l'opzione a): soglie dedicate a Qwen4 nei test (commit f51efba:
+  `fullModelTopKLogitsMatchGolden` top-1 ≥ 0.93,
+  `fullModelLastLogitsMatchGolden` coseno ≥ 0.994; floor misurato 94.06%
+  e 0.994994). Suite 11/11 verde. NON provare a «correggere» il runner per
+  inseguire 0.999/98%: il floor è il rumore bf16 accumulato dei golden di
+  S9 (precedente Qwen3.6 S19: 0.998 approvata dall'utente il 2026-11-11).
+  Dossier in `reports/S21.md` → «Problemi aperti».
+- Test (`Qwen4ForwardRunnerTests.swift`): `fullModelHiddenMatchesGolden`,
+  `fullModelTopKLogitsMatchGolden` e `fullModelLastLogitsMatchGolden`
+  (quest'ultimi due con le soglie rivedute). Helper: `goldenF16` (decode `f16b64`), `logitsTopKGolden`
   (per prompt: `positions`, `top_ids` [T][20], `top_logits` f32),
   `topIndices` (top-k per valore descendente, pareggi per indice
   ascendente). Le stampe diagnostiche (coseni per riga, dettagli mismatch
@@ -239,8 +237,10 @@ Firme senza argomenti di default (`xOffset: Int = 0` ecc.): buffer = `MTLBuffer`
 - Valori bf16 dei golden verificati: i `top_logits` di p0 sono bf16 esatti
   (100/100); ulp bf16 = 0.0625 in [8,16) → i gap golden 0.0625/0.125 sono
   1–2 ulp (pareggi ad ordine arbitrario, S9).
-- Passi 8–9 (dopo la decisione): per p6 serve `maxContext` ≥ 5.887
+- Passi 8–9: per p6 serve `maxContext` ≥ 5.887
   (`indexerSlices` = `ceil(ceil(maxContext/4)/512)` = 3, già parametrico);
-  le soglie p6 (top-1 ≥ 95% oltre 2048, coseno ≥ 0.995) e greedy (4/6)
-  derivano dalle stesse soglie C8 in disputa — la decisione utente dovrebbe
-  coprirle. Buffer/kernel/indirizzi: sezione «Note per il passo 6».
+  le soglie p6 contro i golden bf16 (top-1 oltre 2048, coseno ultima
+  posizione) vanno ricalibrate sullo stesso metodo del passo 7 (floor
+  misurato + margine, documentato), le C8 95%/0.995 sono il riferimento;
+  greedy 4/6 prompt con divergenze spiegate dai logit.
+  Buffer/kernel/indirizzi: sezione «Note per il passo 6».
