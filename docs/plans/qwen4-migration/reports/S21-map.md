@@ -124,3 +124,41 @@ Firme senza argomenti di default (`xOffset: Int = 0` ecc.): buffer = `MTLBuffer`
 - Test: pattern prefisso (reset + run 0…end + lettura internals) per le
   chiavi interne; per i tap `hidden` basta un run unico (il blit avviene per
   riga a ogni `produce`).
+
+## Note per il passo 6
+
+- Passo 5 fatto (commit 0fa58cb): `produce` ha un **loop**
+  `for layer in 0..<implementedLayerCount` (proprietà `let`, vale `2`: layer
+  0–1 lineari, PLE al layer 1). Il passo 6 deve: (a) diramare attention vs
+  lineare su `cfg.fullAttentionLayerMask[layer]` (layer 3 = prima layer di
+  attention, mask ≠ 0; 0–2 lineari), (b) implementare il percorso attention,
+  (c) alzare `implementedLayerCount` a `4`. Non toccare il PLE (layer 1) né
+  `runLinearLayerMixer` (ha `precondition` mask == 0: non chiamarlo per il
+  layer 3).
+- Attention (3.5, wrapper in cima alla mappa): GEMV4 `qwen4QProj` → `qg`;
+  `QwenAttention.encodeSplitQG(queryHeads: 16, headDim: 256)` → q, gate; q
+  `QwenNorms.encodePerHead(headDim: 256, numHeads: 16)`; k/v GEMV4
+  `qwen4KProj`/`qwen4VProj` (m: 512) + `encodePerHead(numHeads: 2)`;
+  `Qwen4Rope.encodePrecise` su q (numHeads: 16) e k (numHeads: 2) alla
+  posizione p con `invFreqBuffer` FP32 [32] già in `init`;
+  `QwenAttention.encodeKVWrite(kvStart: p, posStride: 512, headStride: 256)`
+  verso `cache.kBuffers/vBuffers[cache.attentionSlot[3]!]` a
+  `cache.kvByteOffset(layer: 3, position: p)`.
+- Indexer QSA (S17): GEMV4 `qwen4IndexerIndexQKProj` (m: 640) → u;
+  `Qwen4Indexer.encodePrepare`/`encodeSelect`/`encodeMerge` → blockIds, dense;
+  chiavi di blocco in `cache.blockKeyBuffers[slot]` a
+  `cache.blockKeyByteOffset(layer: 3, block:)` (indice assoluto n), coda chiavi
+  grezze in `cache.rawKeyQueueBuffer` a `cache.rawKeyQueueByteOffset(layer: 3)`
+  (FP32 [4][128], in place). `Qwen4Attention.encodeSparseAttention` (o densa);
+  `QwenAttention.encodeGate(attn, gate, count: 4096)`; GEMV4 `qwen4OProj`
+  (m: 2048, n: 4096) → y; `hc.encodeInject`.
+- Golden `layer3_internals.json` (chiavi in sezione Golden): `gr_attn_x`, `q`
+  [5,16,256], `gate` [5,16,256], `k`/`v` [5,2,256], `q_rope`/`k_rope`, `idx_q`
+  [5,4,128], `idx_kraw` [5,128], `idx_block_keys` [1,128], `attn_out`
+  [5,16,256], `gated` [5,4096], `mixer_out` 2048, `H_out` 8192. Il layer 3 non
+  ha DeltaNet: le chiavi `q`/`k`/`v` dell'attention non collidono (a
+  differenza del PLE al layer 1), quindi si possono registrare con i nomi
+  golden senza prefisso. Test: `debugInternalsLayer = 3`,
+  `debugStopAfterLayer = 3`; `hidden_p0 → layer3` con tap `.afterLayer(3)`.
+- `recordInternals` fa merge: il GR attn (layer 3) contribuisce `gr_attn_*`,
+  l'attention le sue chiavi, il MoE `gr_mlp_*`/`router_*`/`*_out`/`H_out`.
