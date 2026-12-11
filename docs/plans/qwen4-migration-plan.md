@@ -1192,6 +1192,19 @@ little-endian) oppure `"f16b64"` (solo logit completi). Nessun file sopra i
   prompt su 6 (ogni divergenza spiegata come quasi-pareggio, con i due logit).
 - Diagnostica per layer: coseno degli stati ≥ 0,995 dopo i layer 0, 1 e 3;
   ≥ 0,99 dopo il layer 39 e dopo il mixer finale.
+- p6 (decisione dell'utente del 2026-12-11, dopo il blocco del passo 8 di
+  S21): nei layer profondi anche `mlx-lm` diverge da sé stesso fra il prefill
+  e il decode un token alla volta, quindi su p6 i confronti con i golden dei
+  layer profondi non distinguono un runner giusto da uno sbagliato. Per p6
+  valgono solo: indexer (insiemi ≥ 98%) e `H_out` (≥ 0,995) del layer 3;
+  determinismo e `reset()`; il comportamento sul prompt: con teacher forcing,
+  log-probabilità media del token successivo del prompt (NLL) entro 0,02 nat
+  per token da quella di `mlx-lm` in prefill, e top-1 rispetto al token
+  successivo non più di 1 punto percentuale sotto quello di `mlx-lm`, sia su
+  tutte le posizioni sia su quelle oltre 2048. La regola dello 0,5% sui
+  punteggi dei blocchi, i layer profondi, il top-1 contro il golden e il
+  coseno dei logit dell'ultima posizione di p6 vanno nel report, senza
+  soglia.
 
 **C9 — Test con il modello o con il tokenizer.** Un helper di test
 `Qwen4TestResources` (in `Tests/TurboFieldfare/Core/Runtime/Qwen4/`, creato in
@@ -2108,7 +2121,9 @@ tolleranze in C8; i test con il modello seguono C9.
 
 **Puoi modificare.** File nuovi in `Runtime/Inference/Qwen4/`; test in
 `Tests/TurboFieldfare/Core/Runtime/Qwen4/`; la mappa
-`docs/plans/qwen4-migration/reports/S21-map.md`. CLI, server e app non si
+`docs/plans/qwen4-migration/reports/S21-map.md`; per il passo 8
+`docs/plans/qwen4-migration/tools/p6_nll_reference.py` e
+`Tests/Qwen4Fixtures/model/p6_nll.json` (nuovi). CLI, server e app non si
 toccano.
 
 **Passi.**
@@ -2149,9 +2164,28 @@ toccano.
    Test: `layer39` e `mixer` di `hidden_p0.json`; top-20 su tutte le posizioni
    di p0–p5 contro `logits_topk.json` (top-1 ≥ 98%); logit completi di p0 e
    p1 (coseno ≥ 0,999).
-8. QSA in decode: p6 un token alla volta (con `bg.sh` se serve). Test:
-   `qsa_p6.json` (blocchi scelti, C8) e `H_out`; top-1 sulle posizioni di p6
-   oltre 2.048 (≥ 95%); logit completi dell'ultima posizione (coseno ≥ 0,995).
+8. QSA in decode: p6 un token alla volta (con `bg.sh` se serve). Criteri
+   decisi dall'utente il 2026-12-11 dopo il blocco di questo passo (voce p6
+   di C8; il report S21 ha il dossier):
+   - indexer e `H_out` del layer 3 contro `qsa_p6.json`: insiemi ≥ 98%,
+     `H_out` ≥ 0,995;
+   - determinismo (due esecuzioni identiche), `reset()`, QSA attiva a ogni
+     posizione oltre 2.048;
+   - NLL: `tools/p6_nll_reference.py` (nuovo, lanciato con
+     `scratch/qwen4-venv/bin/python -I`; riusa `make_model_golden.py` per
+     modello e token come gli script di `scratch/s21_diag/`) esegue `mlx-lm`
+     in prefill su p6 e calcola in FP32, su tutto il vocabolario, la
+     log-probabilità del token successivo del prompt a ogni posizione. In
+     `Tests/Qwen4Fixtures/model/p6_nll.json` scrive NLL media e top-1
+     rispetto al token successivo, su tutte le posizioni e su quelle oltre
+     2.048, con il numero di posizioni. Il test di p6 calcola gli stessi
+     numeri dai logit del runner nella stessa esecuzione: NLL media entro
+     0,02 nat per token, top-1 non più di 1 punto percentuale sotto, in
+     tutti e due gli insiemi. `mlx-lm` gira solo con il runner fermo (memoria,
+     2.4);
+   - nel report, senza soglia: regola dello 0,5% sui punteggi (il 512-esimo
+     vero è il minimo dei punteggi scelti), layer 39, top-1 contro il golden,
+     coseno dei logit dell'ultima posizione.
 9. Greedy: 32 token per p0–p5 contro `greedy.json` (il ciclo sta nel test, con
    `Qwen4Tokenizer`), identici per almeno 4 su 6; ogni divergenza spiegata
    con i due logit in gioco.
@@ -2497,7 +2531,8 @@ script e log in `scratch/`.
 
 **Passi.**
 
-1. Correttezza: tutti i test Qwen4 con il modello (C8).
+1. Correttezza: tutti i test Qwen4 con il modello (C8; per p6 la sua voce
+   p6, decisa dopo S21).
 2. Regressione di Gemma 4-bit e Qwen3.6: output greedy sui prompt del
    benchmark identici a quelli di `main`. Senza worktree: annota l'hash di
    `origin/main`, `git checkout --detach origin/main`, build release, salva gli
