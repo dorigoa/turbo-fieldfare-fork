@@ -475,11 +475,19 @@ extension Model {
                                       manifest: manifest,
                                       config: resolvedConfig)
         case .qwen4Moe:
-            // S3 fail-closed branch: the Qwen4 runtime schema and runner
-            // arrive with S20–S24. This build refuses the family instead of
-            // loading it as Gemma.
-            throw ModelError.indexCorrupt(
-                detail: "Qwen4 support is not available in this build yet")
+            // S20: the Qwen4 runtime schema validates against the pinned
+            // Qwen4 constants (D2); the runner arrives with S21.
+            resolvedConfig = .qwen4_35B_A3B
+            try validateQwen4RuntimeSchema(residentIndex: residentIndex,
+                                           layout: layout,
+                                           manifest: manifest,
+                                           config: resolvedConfig,
+                                           qwen4: .qwen4_35B_A3B)
+            // Fail-closed n-gram probe (D8): open the store now so a missing
+            // or invalid table fails the load. The result deallocates and its
+            // descriptors close; the runner reopens a live store with
+            // `openQwen4NgramStore()`.
+            _ = try Model.openQwen4NgramStore(directoryURL: directoryURL)
         }
 
         // The resident index must account for the complete weights file.

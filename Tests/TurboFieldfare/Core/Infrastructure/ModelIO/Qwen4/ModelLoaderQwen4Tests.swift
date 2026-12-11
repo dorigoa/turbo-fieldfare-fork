@@ -5,14 +5,15 @@ import Metal
 @testable import TurboFieldfareFormat
 @testable import TurboFieldfareRepackCore
 
-/// S3 step 5, fail-closed end to end: a Qwen4 model directory reaches the
-/// family switch in `Model.load` and is refused there with the step-4 error —
-/// no crash, and never a load-as-Gemma.
+/// S20 step 2: the Qwen4 family branch of `Model.load` validates the
+/// resident index against the Qwen4 runtime schema (3.3). A synthetic
+/// manifest whose resident index is missing a schema tensor is refused with
+/// a clear error naming it — no crash, and never a load-as-Gemma.
 @Suite struct ModelLoaderQwen4Tests {
 
     private static let zeroSHA = String(repeating: "0", count: 64)
 
-    @Test func qwen4ModelLoadRefusesWithTheStepFourError() throws {
+    @Test func qwen4ModelLoadRefusesAMissingSchemaTensor() throws {
         let dir = try Self.writeQwen4ToyDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let device = try #require(MTLCreateSystemDefaultDevice())
@@ -24,15 +25,17 @@ import Metal
             caught = error
         }
         let message = caught?.description ?? "<no error: the model loaded>"
-        #expect(message.contains("Qwen4 support is not available in this build yet"),
+        #expect(message.contains("missing required resident tensor model.embed_tokens.weight"),
                 "message was: \(message)")
     }
 
-    /// Builds a directory that passes every gate before the family switch in
-    /// `Model.load`: a manifest with the pinned Qwen4 values (D1), a valid
-    /// resident index, and a layout that cross-validates against the manifest.
-    /// The 40 packed-layer files are declared but never opened — the loader
-    /// verifies them lazily, on the first expert touch.
+    /// Builds a directory that passes every gate before the Qwen4 branch of
+    /// `Model.load`: a manifest with the pinned Qwen4 values (D1) and the
+    /// all-4 quant slots, a resident index that decodes but carries none of
+    /// the Qwen4 schema tensors (the S20 branch refuses it by name), and a
+    /// layout that cross-validates against the manifest. The 40 packed-layer
+    /// files are declared but never opened — the loader verifies them lazily,
+    /// on the first expert touch.
     private static func writeQwen4ToyDirectory() throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("gturbo-qwen4-toy-\(UUID().uuidString)")
