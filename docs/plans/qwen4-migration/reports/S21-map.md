@@ -82,35 +82,45 @@ Firme senza argomenti di default (`xOffset: Int = 0` ecc.): buffer = `MTLBuffer`
 - Il golden `g` di Qwen4 è il **decay** (`compute_g` = exp(…)), non il
   pre-esponenziale: si tabba `decayBuffer` direttamente (Qwen3.6 ricomponeva `g` su
   CPU). Non serve `readBF16`/`softplus` nel test Qwen4.
-- Per il passo 4 (MoE + layer 0 completo), dopo l'inject del DeltaNet:
-  1. **GR mlp**: stessi kernel del GR attn con `qwen4MLPHCNorm(layer:)`,
-     `qwen4MLPInputMixDown/Up(layer:)` (m: 260 n: 8192, `encodeAct(mixer:
-     false)` → a + inj, m: 8192 n: 256, `encodeMix`). Uscita x → golden
-     `gr_mlp_x` [5,2048], inj → `gr_mlp_inj` [5,4]. Riusare i buffer GR.
-  2. **Router BF16**: `Qwen4Router.encodeGemvBf16F32` con
-     `qwen4Router(layer:)` (BF16 [256][2048]) → logit FP32 [256] (golden
-     `router_logits`); `Qwen4Router.encodeTopK` (experts 256, topK 8) →
-     ids UInt32 [8] + pesi Float [8] (golden `router_top_ids` INTERI
-     `[[Int]]`, `router_top_weights` f32 [5,8]). **NON** usare
-     `QwenRouter.encodeTopK` (legge FP16).
-  3. **Commit/readback/fetch** (flusso `QwenHybridForwardRunner.runMoELayer`
-     :789): commit + `await completed`, ids da `contents()`, poi
-     `model.fetchRoutedExperts(layer:experts:)` (async, `ModelExpertIO.swift:
-     159`) → [TensorView] blob; nuovo command buffer dopo la readback.
-  4. **Expert**: `QwenMoE.encodeGateUpSilu(hidden: 2048, inter: 512, slots:
-     8)` → acts; `encodeDown` → routedOut [8][2048] non pesato (golden
-     `routed_out` = somma pesata, fa il runner con i pesi di `encodeTopK`).
-  5. **Shared expert**: stessi due kernel con `slots: 1` su un blob
-     pre-staged (Qwen3.6: `stageAllSharedExpertBlobs` blatta i 3 tensor
-     residenti `qwen4SharedExpertGate/Up/Down` in un blob per layer a
-     init, offset da `QwenMoE.expertOffsets`); gate scalare: GEMV4
-     (m: 1, n: 2048) `qwen4SharedExpertGateScalar` + `QwenRouter.encodeSigmoid(count: 1)` → sg (golden `shared_out` = sg·sharedOut,
-     `moe_out` = routed + shared).
-  6. **Residual + inject**: `QwenMoE.encodeResidual(residual: zero,
-     routedOut, sharedOut, routingW, sg, y)` (Qwen4 senza residual: buffer
-     zero), poi `encodeInject(H, inj_mlp, y)` → golden `H_out` [5,8192] e
-     `hidden_p0.json → layer0`.
-- Test passo 4: riusare il pattern prefisso del passo 3; `router_top_ids`
-  è una lista di liste di interi (il helper `golden` legge solo f32b64,
-  serve una lettura separata); confrontare gli ids e annotare i
-  quasi-pareggi con i due pesi in gioco (scheda passo 4).
+- Passo 4 fatto: `runLayerMoE(commandBuffer: inout, layer:)` (async) nel
+  runner — GR mlp con buffer dedicati `mlp*Buffer` (i buffer GR attn restano
+  intatti per i tap), router BF16 (`router4`), commit/readback ids,
+  `fetchRoutedExperts`, expert a 8 slot, shared expert 1 slot da
+  `sharedBlobBuffers` (blob C5 staged a `init` per tutti i 40 layer), gate
+  scalare con `qwenRouter.encodeSigmoid`, `encodeResidual` con residual zero
+  → `moeOutBuffer`, inject in `H`. `produce` esegue il layer 0 completo e
+  poi `recordHiddenTap(.afterLayer(0))`.
+
+## Note per il passo 5
+
+- `runLinearLayerMixer(commandBuffer:layer:)` e `runLayerMoE(commandBuffer:
+  inout, layer:)` sono già generici per layer: il passo 5 li chiama per il
+  layer 1 (PLE, lineare) dopo il layer 0. `produce` ha ancora layer 0
+  hardcoded: trasformarlo in loop (o chiamate 0…N) è lavoro del passo.
+- PLE (layer `qwen4.pleLayer` = 1): le righe n-gram si leggono con
+  `cache.ngramRows(for: token)` **prima** di codificare il layer. Il runner
+  non ha ancora uno store vivo: `model.openQwen4NgramStore()`
+  (`Model+Qwen4.swift:176`) va tenuto come proprietà del runner. `produce`
+  già chiama `cache.advanceNgramHistory(with:)` in coda: l'invariante
+  "storico = token prima dell'attuale" vale. Wrapper `Qwen4PLE` (S16) nella
+  sezione wrapper in cima; chiavi di `layer1_ple.json` nella sezione Golden.
+- Snapshot `H_mid`: il blit in `hMidSnapshotBuffer` avviene solo per
+  `layer == debugInternalsLayer` ed è un set unico; vale la regola "il layer
+  tappato è l'ultimo del run".
+- `recordInternals(layer:_:)` fa merge delle chiavi: il layer 1 contribuisce
+  le sue; il golden `layer1_ple.json` si legge con `golden(file, key)`
+  (f32) e `goldenInts(file, key)` (interi, es. `rows`).
+- Bug fix del passo 4: il helper `cosine` del file di test (introdotto al
+  passo 2) accumulava `lhs·rhs` in `normL` invece di `lhs·lhs`; corretto.
+  I coseni dei passi 2–3 riportati a log erano sottostimati; i valori
+  corretti sono nel report S21.
+- Expert per qualsiasi layer già funzionanti: `fetchRoutedExperts` apre il
+  file del layer al bisogno; i blob arrivano con offset 0 (slot di
+  1.769.472 B = `QwenMoE.expertBlobBytes(2048, 512)`).
+- Router: l'ordine del kernel `Qwen4Router.encodeTopK` (peso discendente,
+  pari per idx crescente) coincide con l'ordine del golden
+  `router_top_ids` (verificato su p0): nessuna riordinazione come in
+  Qwen3.6.
+- Test: pattern prefisso (reset + run 0…end + lettura internals) per le
+  chiavi interne; per i tap `hidden` basta un run unico (il blit avviene per
+  riga a ogni `produce`).
