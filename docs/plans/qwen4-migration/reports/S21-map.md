@@ -244,3 +244,38 @@ Firme senza argomenti di default (`xOffset: Int = 0` ecc.): buffer = `MTLBuffer`
   misurato + margine, documentato), le C8 95%/0.995 sono il riferimento;
   greedy 4/6 prompt con divergenze spiegate dai logit.
   Buffer/kernel/indirizzi: sezione «Note per il passo 6».
+
+## Note dal passo 8 (implementato; BLOCCATO sulle soglie C8 di p6)
+
+- Passo 8 implementato (non committato come «passo completato»: la sezione è
+  Bloccata, dossier in `reports/S21.md` → «Problemi aperti»): nel runner
+  `debugQsaCaptureLayers`/`debugQsaCapturePositions` +
+  `recordQsaSample` (blit di `idxBlockIdsBuffer`/`idxDenseBuffer`/
+  `idxCandScoreBuffer`/`idxCandIdBuffer`/`idxCandCountBuffer` nello stesso
+  command buffer di `encodeMerge`, buffer per (layer, posizione) in
+  `tappedQsaSamples`, azzerati da `reset()`) e `debugTapPositions` (filtro
+  di posizione per `debugHiddenTap`: le riga tapenate contano solo le
+  posizioni filtrate). Test `qsaP6DecodeMatchesGolden` (p6 completo,
+  `maxContext` 6000, ~19 min, `bg.sh`) + `perLayerHiddenDiagnostic`
+  (diagnostico temporaneo: salta se `scratch/s21_diag/layer_h_p6.json`
+  manca; stampa i coseni H per layer/posizione, anche vs il dump decode).
+- **NON cercare un bug nel runner** per il collasso deep-layer di p6
+  (layer 12–39 a 0.27–0.70 su 9 posizioni spike, anche PRE-QSA): mlx-lm
+  stesso, percorso decode-vs-prefill, riproduce lo stesso collasso; il
+  runner è equidistante dai due percorsi mlx. Caos tra percorsi numerici
+  (ipotesi: flip di quasi-pareggio del router MoE bf16-vs-fp16, ~1% per
+  (layer, posizione) su 5.887 step). Strumenti: `scratch/s21_diag/`
+  (`dump_layer_h.py`, `dump_layer_h_decode.py`, `compare_dumps.py`,
+  `analyze_vsdecode.py`; log `scratch/logs/s21-diag*.log`).
+- Cosa passa a p6: layer 0–3 (overlap selection ≥ 98,4%, `H_out` ≥ 0.999),
+  layer 0–11 puliti su 35 posizioni; determinismo/reset ok. La regola C8
+  0,5% sui punteggi non è verificabile nemmeno al layer 3 (rumore di confine
+  ~1–2%; `score_512th` del golden = punteggio del blocco con ID massimo, il
+  512-esimo vero è `min(scores_sel)`).
+- Misure principali: top-1 p6 43/59 = 72,9%; `logits_last` p6 0.878
+  (rel L2 0.484); `H_out` layer 39 min 0.577; overlap layer 39 430–504/512.
+- Passo 9 (greedy p0–p5, contesto corto): NON toccato dal blocco; valgono
+  le soglie rivedute del passo 7 (top-1 ≥ 0.93, coseno ≥ 0.994).
+- `indexerSlices` a `maxContext` 6000 vale 3; `candCount` per posizione:
+  [512, 512, nc−1024] (nc = (p+1)/4); i lookup punteggio-per-blocco via
+  `candId`/`candScore` entro `candCount` funzionano (ids unici tra slice).
