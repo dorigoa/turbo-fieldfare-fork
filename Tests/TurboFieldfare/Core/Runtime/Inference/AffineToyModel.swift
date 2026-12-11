@@ -52,10 +52,14 @@ enum AffineToyModel {
     /// Alignment the writer gives each quantized resident weight when the
     /// caller does not override it: the 4-byte grid of the older toy writer
     /// for `affine4`, the installer's 16-byte rule (D11) for `affine8`.
+    /// No toy uses `qwen4Affine4` yet; it answers with the 4-bit grid so the
+    /// switch stays exhaustive (its Qwen4 alignment arrives with the S20
+    /// load path).
     static func defaultResidentWeightAlignment(_ profile: QuantProfile) -> UInt64 {
         switch profile {
         case .affine4: 4
         case .affine8: Model.affine8ResidentWeightAlignment
+        case .qwen4Affine4: 4
         }
     }
 

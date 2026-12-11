@@ -197,14 +197,14 @@ public enum ManifestReader {
                         + "is not a supported model family")
             }
             if let quant = m.quant {
-                try validateQuant(quant)
+                try validateQuant(quant, family: family)
             } else {
                 throw ModelError.indexCorrupt(detail: "manifest.quant is required for the production architecture")
             }
         } else {
             try validateArch(m.arch, expected: expected)
             if let quant = m.quant {
-                try validateQuant(quant)
+                try validateQuant(quant, family: nil)
             } else if expected.numLayers == ArchConfig.gemma4_26B_A4B.numLayers,
                       expected.hiddenSize == ArchConfig.gemma4_26B_A4B.hiddenSize {
                 throw ModelError.indexCorrupt(detail: "manifest.quant is required for the production architecture")
@@ -282,7 +282,8 @@ public enum ManifestReader {
         try check("qwen4.maxPositionEmbeddings", q.maxPositionEmbeddings, e.maxPositionEmbeddings)
     }
 
-    private static func validateQuant(_ quant: ManifestQuant) throws {
+    private static func validateQuant(_ quant: ManifestQuant,
+                                      family: ModelFamily?) throws {
         let slots: [(String, ManifestQuantSlot)] = [
             ("embedding", quant.embedding),
             ("attention", quant.attention),
@@ -300,7 +301,27 @@ public enum ManifestReader {
         }
         // Bit widths are accepted only as one of the profiles the runtime
         // has kernels for, never slot by slot.
-        _ = try QuantProfile(manifestQuant: quant)
+        let profile = try QuantProfile(manifestQuant: quant)
+        // The family picks the profile: `qwen4Affine4` describes the Qwen4
+        // router slot (BF16 router, 4-bit shared-expert gate) and is only
+        // meaningful for `qwen4_moe`; the Gemma and Qwen3.6 families keep
+        // the 8-bit-router profiles. A manifest wearing the wrong pair is
+        // corrupt, not a new combination to guess kernels for.
+        switch family {
+        case .qwen4Moe:
+            guard profile == .qwen4Affine4 else {
+                throw ModelError.indexCorrupt(
+                    detail: "model family \(ModelFamily.qwen4Moe.rawValue) requires the "
+                        + "qwen4Affine4 quantization profile, got \(profile.rawValue)")
+            }
+        case .qwen35Moe, .gemma4, nil:
+            guard profile == .affine4 || profile == .affine8 else {
+                throw ModelError.indexCorrupt(
+                    detail: "model family \(family?.rawValue ?? ModelFamily.gemma4.rawValue) "
+                        + "admits only the affine4 or affine8 quantization profiles, "
+                        + "got \(profile.rawValue)")
+            }
+        }
     }
 
     private static func validateArch(_ a: ManifestArch,

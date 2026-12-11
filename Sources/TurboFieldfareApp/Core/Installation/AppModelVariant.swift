@@ -33,13 +33,15 @@ extension SupportedModelVariant {
     ///
     /// `qwen36` shares the 4-bit profile: embedding, attention and routed
     /// experts at 4 bits, router and shared-expert gate at 8, affine groups
-    /// of 64, the same slot shape `QuantProfile.affine4` describes.
+    /// of 64, the same slot shape `QuantProfile.affine4` describes. `qwen4`
+    /// keeps the router BF16 and its manifest `router` slot (the
+    /// shared-expert gate) at 4 bits: `QuantProfile.qwen4Affine4` (S20).
     public var quantProfile: QuantProfile {
         switch self {
         case .int4: .affine4
         case .int8: .affine8
         case .qwen36: .affine4
-        case .qwen4: .affine4
+        case .qwen4: .qwen4Affine4
         }
     }
 

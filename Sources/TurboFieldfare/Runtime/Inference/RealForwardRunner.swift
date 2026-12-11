@@ -143,6 +143,11 @@ struct AffineKernelSet {
                     weightBits: profile.routedWeightBits),
                 prefillFinalRowHead: try PrefillFinalRowHeadInt8(context: context,
                                                                  maxD: config.hiddenSize))
+        case .qwen4Affine4:
+            // The Gemma kernel set does not execute Qwen4 (S20 step 1): the
+            // profile is recognized at load and refused here until the Qwen4
+            // runner (S21) wires its own kernels.
+            throw QuantProfileError.runtimeKernelsUnavailable(profile)
         }
     }
 }

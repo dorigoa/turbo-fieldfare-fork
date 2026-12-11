@@ -107,6 +107,10 @@ public enum ContextAdmission {
             switch profile {
             case .affine4: affine4Measured
             case .affine8: affine8Measured
+            case .qwen4Affine4:
+                // S20 step 1: Qwen4 has no measured footprint yet; the Qwen3.6
+                // figures are the provisional answer until S23 measures them.
+                qwen36Provisional
             }
         }
 

@@ -137,7 +137,10 @@ import Metal
                 "fullAttentionLayerMask": (0..<40).map { $0 % 4 == 3 ? 1 : 0 },
             ],
             "quant": [
-                "embedding": slot(4), "attention": slot(4), "router": slot(8),
+                // Router 4 like the real repack: the slot describes the
+                // 4-bit shared-expert gate, Qwen4 keeps `mlp.gate.weight`
+                // BF16 (S20, C5).
+                "embedding": slot(4), "attention": slot(4), "router": slot(4),
                 "sharedExpert": slot(4), "routedExpert": slot(4),
             ],
             "files": files,

@@ -64,7 +64,10 @@ import Foundation
             "qwen4": qwen4,
             "arch": arch,
             "quant": [
-                "embedding": slot(4), "attention": slot(4), "router": slot(8),
+                // The router slot is the shared-expert gate at 4 bits: Qwen4
+                // keeps `mlp.gate.weight` BF16, so the installed manifest —
+                // and this fixture (S20) — record router 4, not 8.
+                "embedding": slot(4), "attention": slot(4), "router": slot(4),
                 "sharedExpert": slot(4), "routedExpert": slot(4),
             ],
             "files": [
@@ -102,6 +105,35 @@ import Foundation
             ngramHeads: 16, pleConvKernel: 4, pleConvDilation: 3,
             maxPositionEmbeddings: 1_048_576))
         #expect(manifest.arch.numLayers == 40)
+        let quant = try #require(manifest.quant)
+        #expect(try QuantProfile(manifestQuant: quant) == .qwen4Affine4)
+    }
+
+    /// A Qwen4 manifest with the 8-bit router slot of the Gemma and Qwen3.6
+    /// packs matches no profile the family admits (S20): the family picks the
+    /// profile, so the mismatch is refused naming both.
+    @Test func qwen4ManifestWithAnEightBitRouterIsRejected() throws {
+        func slot(_ bits: Int) -> [String: Any] {
+            ["weightBits": bits, "scheme": "affine", "scaleType": "BF16",
+             "biasType": "BF16", "groupSize": 64]
+        }
+        let dir = try Self.writeQwen4Manifest(rootOverrides: ["quant": [
+            "embedding": slot(4), "attention": slot(4), "router": slot(8),
+            "sharedExpert": slot(4), "routedExpert": slot(4),
+        ]])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var caught: ModelError?
+        do {
+            _ = try ManifestReader.load(directoryURL: dir, expecting: .gemma4_26B_A4B)
+        } catch let error as ModelError {
+            caught = error
+        }
+        guard let caught, case ModelError.indexCorrupt(let detail) = caught else {
+            #expect(caught != nil, "the Qwen4 manifest with router 8 loaded")
+            return
+        }
+        #expect(detail.contains("qwen4_moe"), "message was: \(detail)")
+        #expect(detail.contains("qwen4Affine4"), "message was: \(detail)")
     }
 
     @Test func qwen4MismatchReportsTheBlockFieldName() throws {

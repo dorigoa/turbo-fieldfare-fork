@@ -47,6 +47,7 @@ public struct ServerModelVariant: Equatable, Sendable {
         switch profile {
         case .affine4: return Self.legacyAPIModelID
         case .affine8: return manifestModelID
+        case .qwen4Affine4: return manifestModelID
         }
     }
 
