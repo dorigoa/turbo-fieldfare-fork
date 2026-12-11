@@ -66,3 +66,51 @@ Firme senza argomenti di default (`xOffset: Int = 0` ecc.): buffer = `MTLBuffer`
 - Tap H per i golden `layer0/1/3/39` [5,8192]: `.afterLayer(L)` copia con un blit `hBuffer` FP32 (32 KiB/riga), a differenza di `embedding`/`mixer` FP16.
 - GR del layer 0 (attn): `model.qwen4AttnHCNorm(layer: 0)`, `qwen4AttnInputMixDown/Up(layer: 0)`; GR variante `encodeAct(mixer: false)` scrive anche `inj` FP32 [4], poi `encodeInject`. DeltaNet layer 0: GEMV4 `qwen4InProjQKV/Z/A/B`, `qwen4LinearConv1D` (state in `cache.convStateBuffer` via `cache.convStateByteOffset(layer: 0)`), `QwenDeltaNetPrep`/`Scan` (state in `cache.deltaStateBuffer` via `cache.deltaStateByteOffset(layer: 0)`; slot `cache.linearSlot[0]`), `Qwen4Norms.encodeGatedPerHead` con `qwen4DeltaNetNorm` (BF16 plain), `encodeScale(q, 1/sqrt(128))`, out GEMV4 `qwen4OutProj`.
 - Test: `Tests/TurboFieldfare/Core/Runtime/Qwen4/Qwen4ForwardRunnerTests.swift` (suite `Qwen4ForwardRunner`, C9) con helper `makeEnvironment(maxContext:)`, `promptIDs(_:)`, `golden(_:_:)` (f32), `cosine`; riusarli nei passi 3–9. Test passo 2: coseno minimo 0.99996 ≥ 0.9999.
+## Note per il passo 4
+
+- Passo 3 fatto (commit 4e2e6f4): `runLinearLayerMixer(commandBuffer:layer:)`
+  nel runner (GR attn + DeltaNet + inject). `produce` lo chiama per il layer
+  0 dopo il tile; con `debugStopAfterLayer == 0` committa e torna prima del
+  mixer finale. Buffer layer già nell'`init` (una riga decode, riusati per
+  layer): `grInjectBuffer` FP32 [4], `grOutputBuffer` FP16 [2048] (x del GR),
+  `qkvBuffer` [8192], `zBuffer` [4096], `dnABuffer`/`dnBBuffer` FP16 [32],
+  `convOutBuffer` [8192], `dnQBuffer`/`dnKBuffer` [2048], `betaBuffer`/
+  `decayBuffer` FP32 [32], `coreOutBuffer`/`gatedOutBuffer` [4096],
+  `layerOutputBuffer` [2048] (y). Geometria: `keyHeads` 16, `keyDim` 128,
+  `valueHeads` 32, `valueDim` 4096, `qkvChannels` 8192. Kernel istanziati:
+  `qwen4Norms`, `qwenNorms`, `deltaPrep`, `deltaScan`.
+- Il golden `g` di Qwen4 è il **decay** (`compute_g` = exp(…)), non il
+  pre-esponenziale: si tabba `decayBuffer` direttamente (Qwen3.6 ricomponeva `g` su
+  CPU). Non serve `readBF16`/`softplus` nel test Qwen4.
+- Per il passo 4 (MoE + layer 0 completo), dopo l'inject del DeltaNet:
+  1. **GR mlp**: stessi kernel del GR attn con `qwen4MLPHCNorm(layer:)`,
+     `qwen4MLPInputMixDown/Up(layer:)` (m: 260 n: 8192, `encodeAct(mixer:
+     false)` → a + inj, m: 8192 n: 256, `encodeMix`). Uscita x → golden
+     `gr_mlp_x` [5,2048], inj → `gr_mlp_inj` [5,4]. Riusare i buffer GR.
+  2. **Router BF16**: `Qwen4Router.encodeGemvBf16F32` con
+     `qwen4Router(layer:)` (BF16 [256][2048]) → logit FP32 [256] (golden
+     `router_logits`); `Qwen4Router.encodeTopK` (experts 256, topK 8) →
+     ids UInt32 [8] + pesi Float [8] (golden `router_top_ids` INTERI
+     `[[Int]]`, `router_top_weights` f32 [5,8]). **NON** usare
+     `QwenRouter.encodeTopK` (legge FP16).
+  3. **Commit/readback/fetch** (flusso `QwenHybridForwardRunner.runMoELayer`
+     :789): commit + `await completed`, ids da `contents()`, poi
+     `model.fetchRoutedExperts(layer:experts:)` (async, `ModelExpertIO.swift:
+     159`) → [TensorView] blob; nuovo command buffer dopo la readback.
+  4. **Expert**: `QwenMoE.encodeGateUpSilu(hidden: 2048, inter: 512, slots:
+     8)` → acts; `encodeDown` → routedOut [8][2048] non pesato (golden
+     `routed_out` = somma pesata, fa il runner con i pesi di `encodeTopK`).
+  5. **Shared expert**: stessi due kernel con `slots: 1` su un blob
+     pre-staged (Qwen3.6: `stageAllSharedExpertBlobs` blatta i 3 tensor
+     residenti `qwen4SharedExpertGate/Up/Down` in un blob per layer a
+     init, offset da `QwenMoE.expertOffsets`); gate scalare: GEMV4
+     (m: 1, n: 2048) `qwen4SharedExpertGateScalar` + `QwenRouter.encodeSigmoid(count: 1)` → sg (golden `shared_out` = sg·sharedOut,
+     `moe_out` = routed + shared).
+  6. **Residual + inject**: `QwenMoE.encodeResidual(residual: zero,
+     routedOut, sharedOut, routingW, sg, y)` (Qwen4 senza residual: buffer
+     zero), poi `encodeInject(H, inj_mlp, y)` → golden `H_out` [5,8192] e
+     `hidden_p0.json → layer0`.
+- Test passo 4: riusare il pattern prefisso del passo 3; `router_top_ids`
+  è una lista di liste di interi (il helper `golden` legge solo f32b64,
+  serve una lettura separata); confrontare gli ids e annotare i
+  quasi-pareggi con i due pesi in gioco (scheda passo 4).
