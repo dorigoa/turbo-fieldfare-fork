@@ -9,9 +9,10 @@ import Metal
 /// step 4 the layer-0 MLP GR and MoE block; step 5 the PLE and the layer
 /// loop; step 6 the full-attention layers with the QSA indexer (layers 0–3).
 /// Step 7 runs all `cfg.numLayers`. S22 adds `prefillChunked`: the forward
-/// pass over `T` rows at a time (the linear layers and the MoE on the whole
-/// chunk; the PLE and the attention still run one row at a time until steps
-/// 3–4), in chunks of `min(config.chunkTokens, maxPrefillChunkTokens)`.
+/// pass over `T` rows at a time (the linear layers, the MoE and — since
+/// step 3 — the PLE on the whole chunk; the attention still runs one row at
+/// a time until step 4), in chunks of
+/// `min(config.chunkTokens, maxPrefillChunkTokens)`.
 ///
 /// `@unchecked Sendable` like `QwenHybridForwardRunner`: the Metal objects
 /// are thread-safe for encoding and the debug taps are test-only
@@ -103,9 +104,9 @@ final class Qwen4ForwardRunner: LogitProducer,
     // S22: the buffers the chunked prefill writes with `T` rows are sized
     // `maxPrefillChunkTokens` rows at init (map S22 §5, the adopted option);
     // decode and prefill share them, with decode on row 0 (offset 0), like
-    // the Qwen3.6 runner. The PLE/attention/indexer work buffers stay one row
-    // until steps 3–4 give them the `T`-row path; the decode-only snapshots
-    // stay one row.
+    // the Qwen3.6 runner. The PLE work buffers joined them at step 3; the
+    // attention/indexer work buffers stay one row until step 4 gives them
+    // the `T`-row path; the decode-only snapshots stay one row.
 
     /// Embedding row `e`, FP16 [hiddenSize] (raw dequant, `outScale: 1`).
     let embeddedBuffer: MTLBuffer
@@ -218,29 +219,33 @@ final class Qwen4ForwardRunner: LogitProducer,
     let hMidSnapshotBuffer: MTLBuffer
 
     // PLE work buffers (step 5, layer `qwen4.pleLayer`). One set, like the
-    // layer buffers: decode runs one token at a time and the PLE exists on a
-    // single layer.
+    // layer buffers: the PLE exists on a single layer. S22 step 3: sized
+    // `maxPrefillChunkTokens` rows — decode uses row 0 (offset 0), the
+    // chunked prefill row `t` of the chunk.
 
     /// Fetched n-gram embedding `e`, FP16 [hiddenSize] (`store.fetch` output;
-    /// golden `e`).
+    /// golden `e`); `maxPrefillChunkTokens` rows, one per chunk token.
     let pleNgramBuffer: MTLBuffer
-    /// PLE key pre-norm `W_key · e`, FP16 [hWidth].
+    /// PLE key pre-norm `W_key · e`, FP16 [hWidth] per row.
     let pleKeyRawBuffer: MTLBuffer
-    /// PLE key `k = RMSNormG(W_key · e; norm_key)`, FP16 [hWidth] (golden
-    /// `k`).
+    /// PLE key `k = RMSNormG(W_key · e; norm_key)`, FP16 [hWidth] per row
+    /// (golden `k`).
     let pleKeyBuffer: MTLBuffer
-    /// PLE value `v = W_value · e`, FP16 [hiddenSize] (golden `v`).
+    /// PLE value `v = W_value · e`, FP16 [hiddenSize] per row (golden `v`).
     let pleValueBuffer: MTLBuffer
-    /// PLE query `q = RMSNormG(H; norm_query)`, FP16 [hWidth] (golden `q`).
+    /// PLE query `q = RMSNormG(H; norm_query)`, FP16 [hWidth] per row
+    /// (golden `q`).
     let pleQueryBuffer: MTLBuffer
-    /// PLE signed-square-root scores `s`, FP32 [hcCount] (golden `s`).
+    /// PLE signed-square-root scores `s`, FP32 [hcCount] per row (golden
+    /// `s`).
     let pleScoreBuffer: MTLBuffer
-    /// PLE gated value `G`, FP16 [hWidth] (golden `G`).
+    /// PLE gated value `G`, FP16 [hWidth] per row (golden `G`).
     let pleGBuffer: MTLBuffer
-    /// PLE conv input `N = RMSNormG(G; norm_conv)`, FP16 [hWidth] (golden
-    /// `N`).
+    /// PLE conv input `N = RMSNormG(G; norm_conv)`, FP16 [hWidth] per row
+    /// (golden `N`).
     let pleNBuffer: MTLBuffer
-    /// PLE dilated conv output `C` (pre-SiLU), FP32 [hWidth] (golden `C`).
+    /// PLE dilated conv output `C` (pre-SiLU), FP32 [hWidth] per row (golden
+    /// `C`).
     let pleConvOutBuffer: MTLBuffer
     /// Test-only: `H` entering the PLE (golden `H_in`), blit before the PLE
     /// kernels update it in place.
@@ -619,34 +624,36 @@ final class Qwen4ForwardRunner: LogitProducer,
             device: context.device, queue: context.queue, model: model,
             hidden: hiddenSize, inter: inter, layers: cfg.numLayers)
 
-        // PLE block (step 5). `pleNgramBuffer` carries the chunk's `T` rows
-        // (S22): the chunked prefill fetches all of them in one read.
+        // PLE block (step 5; S22 step 3). The chunk's `T` rows share the
+        // decode buffers: `pleNgramBuffer` carries the chunk's n-gram rows
+        // fetched in one read, and every PLE activation has `chunkRows` rows
+        // (decode on row 0).
         self.pleNgramBuffer = try Self.makeWorkBuffer(
             device: context.device, elementCount: hiddenSize * chunkRows,
             element: Float16.self, name: "qwen4PLENgram")
         self.pleKeyRawBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hWidth,
+            device: context.device, elementCount: hWidth * chunkRows,
             element: Float16.self, name: "qwen4PLEKeyRaw")
         self.pleKeyBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hWidth,
+            device: context.device, elementCount: hWidth * chunkRows,
             element: Float16.self, name: "qwen4PLEKey")
         self.pleValueBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hiddenSize,
+            device: context.device, elementCount: hiddenSize * chunkRows,
             element: Float16.self, name: "qwen4PLEValue")
         self.pleQueryBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hWidth,
+            device: context.device, elementCount: hWidth * chunkRows,
             element: Float16.self, name: "qwen4PLEQuery")
         self.pleScoreBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hcCount,
+            device: context.device, elementCount: hcCount * chunkRows,
             element: Float32.self, name: "qwen4PLEScore")
         self.pleGBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hWidth,
+            device: context.device, elementCount: hWidth * chunkRows,
             element: Float16.self, name: "qwen4PLEG")
         self.pleNBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hWidth,
+            device: context.device, elementCount: hWidth * chunkRows,
             element: Float16.self, name: "qwen4PLEN")
         self.pleConvOutBuffer = try Self.makeWorkBuffer(
-            device: context.device, elementCount: hWidth,
+            device: context.device, elementCount: hWidth * chunkRows,
             element: Float32.self, name: "qwen4PLEConvOut")
         self.hPLEInSnapshotBuffer = try Self.makeWorkBuffer(
             device: context.device, elementCount: hWidth,
@@ -1037,9 +1044,8 @@ final class Qwen4ForwardRunner: LogitProducer,
     }
 
     /// The PLE encodes of one row (steps 2–6 of `runPLE`), at `hOffset` in
-    /// `H` and `ngramOffset` in `pleNgramBuffer`. S22: the chunked prefill
-    /// fetches the chunk's n-gram rows in one read (`runPLEChunk`) and calls
-    /// this per row; decode calls it once at offset 0.
+    /// `H` and `ngramOffset` in `pleNgramBuffer`. Decode only (row 0); the
+    /// chunked prefill runs the `T`-row path in `runPLEChunk` (S22 step 3).
     private func encodePLERow(commandBuffer: MTLCommandBuffer,
                               layer: Int,
                               hOffset: Int,
@@ -1108,15 +1114,18 @@ final class Qwen4ForwardRunner: LogitProducer,
             channels: UInt32(hWidth), tokens: 1)
     }
 
-    /// S22 (step 2, hybrid): the PLE block of the chunked prefill. The
-    /// chunk's n-gram rows are collected in token order — the history
-    /// advances per token, exactly as `produce` does at the end of each
-    /// call — and fetched in ONE read into the `T`-row `pleNgramBuffer`
-    /// (the store supports `T` tokens; a per-row fetch would race the GPU
-    /// reads of the previous row). Each row then runs the decode encodes at
-    /// its own `H`/`e` offset; the conv state carries across rows and
-    /// chunks through the cache, as in decode. Step 3 replaces this hybrid
-    /// with the full `T`-row PLE (conv on `T` with the state).
+    /// S22 (step 3): the PLE block of the chunked prefill. The chunk's
+    /// n-gram rows are collected in token order — the history advances per
+    /// token, exactly as `produce` does at the end of each call — and
+    /// fetched in ONE read into the `T`-row `pleNgramBuffer` (the store
+    /// supports `T` tokens; a per-row fetch would race the GPU reads of the
+    /// previous row). The S16 kernels then run over the whole chunk: the
+    /// key/value projections are per-row GEMVs into chunk row `t`
+    /// (bit-identical to the decode projections, as in the step 2
+    /// deviation), while the norms, the gate and the dilated conv run once
+    /// with `tokens: T`. The conv carries the 9-row window from — and back
+    /// to — the cache state in a single dispatch, across rows and chunks,
+    /// as in decode.
     private func runPLEChunk(commandBuffer: MTLCommandBuffer,
                              layer: Int, rows: Int,
                              tokens: ArraySlice<Int32>, tokenOffset: Int) throws {
@@ -1131,13 +1140,78 @@ final class Qwen4ForwardRunner: LogitProducer,
             cache.advanceNgramHistory(with: token)
         }
         try ngramStore.fetch(rows: pleRows, into: pleNgramBuffer)
+        let epsilon = Float(qwen4.rmsNormEps)
+        // GEMV offsets are in BYTES (map S22 step-2 stride lesson).
         let pleRowBytes = hiddenSize * MemoryLayout<Float16>.size
-        let hRowBytes = hWidth * MemoryLayout<Float32>.size
+        let keyRowBytes = hWidth * MemoryLayout<Float16>.size
+        let valueRowBytes = hiddenSize * MemoryLayout<Float16>.size
+
+        // 2. k-raw = W_key · e and v = W_value · e: one GEMV per row into
+        //    chunk row `t` (decode reads the same projections at row 0).
+        let keyProj = try model.qwen4PLEKeyProj(layer: layer)
+        let valueProj = try model.qwen4PLEValueProj(layer: layer)
         for t in 0..<rows {
-            try encodePLERow(commandBuffer: commandBuffer, layer: layer,
-                             hOffset: t * hRowBytes,
-                             ngramOffset: t * pleRowBytes)
+            gemv4.encode(
+                commandBuffer: commandBuffer,
+                weights: keyProj.buffer, weightsOffset: Int(keyProj.offset),
+                scales: keyProj.buffer, scalesOffset: Int(keyProj.scaleOffset),
+                biases: keyProj.buffer, biasesOffset: Int(keyProj.biasOffset),
+                x: pleNgramBuffer, xOffset: t * pleRowBytes,
+                y: pleKeyRawBuffer, yOffset: t * keyRowBytes,
+                m: UInt32(hWidth), n: UInt32(hiddenSize))
+            gemv4.encode(
+                commandBuffer: commandBuffer,
+                weights: valueProj.buffer, weightsOffset: Int(valueProj.offset),
+                scales: valueProj.buffer, scalesOffset: Int(valueProj.scaleOffset),
+                biases: valueProj.buffer, biasesOffset: Int(valueProj.biasOffset),
+                x: pleNgramBuffer, xOffset: t * pleRowBytes,
+                y: pleValueBuffer, yOffset: t * valueRowBytes,
+                m: UInt32(hiddenSize), n: UInt32(hiddenSize))
         }
+
+        // 3. k = RMSNormG(k-raw; norm_key), q = RMSNormG(H; norm_query).
+        let normKey = try model.qwen4PLENormKey(layer: layer)
+        ple.encodeRmsnormF16(
+            commandBuffer: commandBuffer,
+            x: pleKeyRawBuffer, weight: normKey.buffer,
+            weightOffset: Int(normKey.offset), out: pleKeyBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount,
+            tokens: rows, eps: epsilon)
+        let normQuery = try model.qwen4PLENormQuery(layer: layer)
+        ple.encodeQueryNorm(
+            commandBuffer: commandBuffer,
+            H: hBuffer, weight: normQuery.buffer,
+            weightOffset: Int(normQuery.offset), out: pleQueryBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount,
+            tokens: rows, eps: epsilon)
+
+        // 4. s, G = gate(k, q, v).
+        ple.encodeGate(
+            commandBuffer: commandBuffer,
+            k: pleKeyBuffer, q: pleQueryBuffer, v: pleValueBuffer,
+            s: pleScoreBuffer, G: pleGBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount, tokens: rows)
+
+        // 5. N = RMSNormG(G; norm_conv).
+        let normConv = try model.qwen4PLENormConv(layer: layer)
+        ple.encodeRmsnormF16(
+            commandBuffer: commandBuffer,
+            x: pleGBuffer, weight: normConv.buffer,
+            weightOffset: Int(normConv.offset), out: pleNBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount,
+            tokens: rows, eps: epsilon)
+
+        // 6. H += G + silu(C): the dilated causal conv over the chunk's rows
+        //    in one dispatch, the 9-row window in and out of the cache state
+        //    in place (zero at the sequence start), as in decode.
+        let conv = try model.qwen4PLEConv1D(layer: layer)
+        ple.encodeConvAdd(
+            commandBuffer: commandBuffer,
+            N: pleNBuffer, G: pleGBuffer,
+            w: conv.buffer, wOffset: Int(conv.offset),
+            H: hBuffer, C: pleConvOutBuffer,
+            state: cache.pleConvStateBuffer, stateOffset: 0,
+            channels: UInt32(hWidth), tokens: rows)
     }
 
     // MARK: - Attention GR (steps 3, 6)
@@ -1941,8 +2015,8 @@ final class Qwen4ForwardRunner: LogitProducer,
 
         // Layer loop (3.5): the PLE on `qwen4.pleLayer`, the linear
         // (Gated DeltaNet) mixer or the full-attention mixer, each followed
-        // by the MoE block. Steps 3–4 replace the PLE and the attention
-        // hybrids with the full `T`-row paths.
+        // by the MoE block, all on the full `T`-row path (S22 steps 2–3).
+        // Step 4 replaces the attention hybrid with the `T`-query path.
         for layer in 0..<implementedLayerCount {
             if layer == qwen4.pleLayer {
                 try runPLEChunk(commandBuffer: commandBuffer, layer: layer,
