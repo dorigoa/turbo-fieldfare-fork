@@ -851,6 +851,9 @@ final class Qwen4ForwardRunner: LogitProducer,
 
     public func reset() {
         cache.reset()
+        // The KV is back at position 0, so a prefill from 0 overwrites the
+        // ranges the prefix snapshots address (D7, as the Qwen3.6 runner).
+        cache.discardStoredSnapshots()
         chunkCommitState.reset()
         tappedHidden = [:]
         tappedHiddenCount = 0
@@ -1964,6 +1967,11 @@ final class Qwen4ForwardRunner: LogitProducer,
                                       into: logits)
             onProgress(span.completedCount)
         }
+        // D7: every finished prompt prefill stores one snapshot of the
+        // recurrent state at its end (the cache keeps two, the oldest
+        // evicted), so an exact extension of the prompt can rewind there and
+        // continue instead of re-prefilling.
+        cache.store(cache.snapshot())
         chunkCommitState.markCommitted()
         return PrefillResult(newPosition: startPosition + tokens.count,
                              seed: .logitsWritten)
@@ -2872,6 +2880,29 @@ final class Qwen4ForwardRunner: LogitProducer,
             throw PrefillError.prefillCursorMismatch(
                 "Qwen4 continuation expects position \(expectedPosition), the cache is at \(cache.position)")
         }
+    }
+
+    // MARK: - Prefix reuse (D7)
+
+    /// D7 prefix reuse: puts the runner back at the end of a previously
+    /// prefilled prompt. Every finished `prefillChunked` stores a snapshot
+    /// of the recurrent state at its end (DeltaNet, conv, PLE conv, raw-key
+    /// queues, n-gram history; ≈ 63 MiB; at most two). Rewinding to one of
+    /// those positions restores that state and truncates the KV and block
+    /// -key tail there, so the caller continues from it; any other target
+    /// throws `QwenRewindError.rewindUnsupported` and the caller re-prefills
+    /// (the Qwen3.6 contract of `LanguageModelRunner.rewind(to:)`).
+    public func rewind(to position: Int) throws {
+        guard position <= cache.position,
+              let snapshot = cache.storedSnapshots.last(where: { $0.position == position })
+        else {
+            throw QwenRewindError.rewindUnsupported(position: position)
+        }
+        try cache.restore(snapshot)
+        // Legal after `restore`: the state position equals the target.
+        try cache.truncate(to: position)
+        // Snapshots past the new tail address KV the next prefill overwrites.
+        cache.discardStoredSnapshots(after: position)
     }
 
     // MARK: - Command buffers

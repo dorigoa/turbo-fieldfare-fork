@@ -217,6 +217,18 @@ public final class Qwen4Cache {
         }
     }
 
+    /// Drops the stored snapshots past `position` (D7): once a rewind has
+    /// truncated the KV there, they address rows the next prefill overwrites.
+    public func discardStoredSnapshots(after position: Int) {
+        storedSnapshots.removeAll { $0.position > position }
+    }
+
+    /// Drops every stored snapshot: the runner's reset, after which a prefill
+    /// from position 0 overwrites the KV ranges they address (D7).
+    public func discardStoredSnapshots() {
+        storedSnapshots.removeAll()
+    }
+
     /// Puts a snapshot's recurrent state back. The KV tail stays where it is;
     /// `truncate(to: snapshot.position)` is then the legal join.
     public func restore(_ snapshot: Snapshot) throws {

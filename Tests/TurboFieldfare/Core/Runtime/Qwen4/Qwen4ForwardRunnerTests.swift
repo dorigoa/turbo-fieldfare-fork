@@ -1329,6 +1329,103 @@ struct Qwen4ForwardRunnerTests {
         }
     }
 
+    /// The p6 records as plain text (`p6_nll.json` → `plain.ids`, 5.864
+    /// tokens): the S21 note keeps behavioural comparisons off the chat
+    /// user turn.
+    private func p6PlainIDs() throws -> [Int32] {
+        let data = try Data(contentsOf: Qwen4TestResources.fixtures
+            .appendingPathComponent("model/p6_nll.json"))
+        let object = try #require(
+            try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let plain = try #require(object["plain"] as? [String: Any])
+        return try #require(plain["ids"] as? [Int]).map(Int32.init)
+    }
+
+    /// S22 step 5 (D7): continuation and prefix reuse on the p6 records as
+    /// plain text. A = the first 1.501 tokens (not a multiple of the 4-token
+    /// QSA block, so the raw-key queue carries a partial block across the
+    /// join), B = the next 600 (past the dense region: positions 2051–2100
+    /// run the sparse QSA). Chunks of 512. prefill(A + B), prefill(A) then
+    /// prefill(B), the snapshot of A restored then prefill(B), and the
+    /// snapshot of A restored then B decoded token by token must give the
+    /// same last logits (cosine ≥ 0.9999, the card); a rewind target without
+    /// a snapshot, and any target after `reset()`, throws.
+    @Test("the Qwen4 prefill continues at the tail and rewinds to a prefix snapshot")
+    func chunkedPrefillContinuesAndRewinds() async throws {
+        let env = try makeEnvironment(maxContext: 2304)
+        let runner = env.runner
+        let vocabSize = env.model.config.vocabSize
+        let plain = try p6PlainIDs()
+        let a = Array(plain[0..<1501])
+        let b = Array(plain[1501..<2101])
+        let logits = try #require(env.device.makeBuffer(
+            length: vocabSize * MemoryLayout<Float16>.size,
+            options: .storageModeShared))
+        let config = PrefillRuntimeConfig.defaultChunked.replacingChunkTokens(512)
+        func prefill(_ ids: [Int32], at start: Int) async throws -> [Float] {
+            let result = try await runner.prefillChunked(
+                tokens: ids[...], startPosition: start, outputMode: .logits,
+                config: config, into: logits, onProgress: { _ in })
+            #expect(result.newPosition == start + ids.count)
+            return Self.readFP16(logits, byteOffset: 0, count: vocabSize)
+        }
+        func snapshotPositions() -> [Int] {
+            runner.cache.storedSnapshots.map(\.position)
+        }
+
+        // 1. prefill(A + B) in one call.
+        runner.reset()
+        let whole = try await prefill(a + b, at: 0)
+        #expect(snapshotPositions() == [a.count + b.count])
+
+        // 2. prefill(A), then prefill(B) at the tail.
+        runner.reset()
+        #expect(snapshotPositions().isEmpty, "reset drops the snapshots")
+        _ = try await prefill(a, at: 0)
+        #expect(snapshotPositions() == [a.count])
+        let continued = try await prefill(b, at: a.count)
+        #expect(snapshotPositions() == [a.count, a.count + b.count])
+
+        // 3. Rewind to the snapshot of A, then prefill(B) again.
+        try runner.rewind(to: a.count)
+        #expect(runner.continuationPosition == a.count)
+        #expect(snapshotPositions() == [a.count],
+                "the snapshot past the rewind target is dropped")
+        let rewound = try await prefill(b, at: a.count)
+
+        // 4. Rewind to A again, then decode B one token at a time.
+        try runner.rewind(to: a.count)
+        for (offset, id) in b.enumerated() {
+            try await runner.produce(token: id, position: a.count + offset,
+                                     into: logits)
+        }
+        let decoded = Self.readFP16(logits, byteOffset: 0, count: vocabSize)
+
+        for (label, values) in [("prefill(A) then prefill(B)", continued),
+                                ("rewind to A then prefill(B)", rewound),
+                                ("rewind to A then decode(B)", decoded)] {
+            let c = cosine(values, whole)
+            print("S22 step 5 \(label) vs prefill(A + B): last-logits cosine "
+                  + "\(c), bit-identical \(values == whole)")
+            #expect(c >= 0.9999,
+                    "\(label) vs prefill(A + B): cosine \(c) < 0.9999 (S22 card)")
+        }
+
+        // 5. Targets without a snapshot throw; reset drops every snapshot.
+        #expect(throws: QwenRewindError.rewindUnsupported(position: a.count + 1)) {
+            try runner.rewind(to: a.count + 1)
+        }
+        #expect(throws: QwenRewindError.rewindUnsupported(position: 0)) {
+            try runner.rewind(to: 0)
+        }
+        #expect(runner.continuationPosition == a.count + b.count,
+                "a refused rewind leaves the state untouched")
+        runner.reset()
+        #expect(throws: QwenRewindError.rewindUnsupported(position: a.count)) {
+            try runner.rewind(to: a.count)
+        }
+    }
+
     /// The per-position outputs of one full p6 decode run (step 8).
     private struct P6Decode {
         /// Top-1 id (first maximum) of the logits at every position.
