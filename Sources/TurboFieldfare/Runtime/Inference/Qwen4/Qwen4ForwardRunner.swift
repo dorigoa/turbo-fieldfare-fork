@@ -371,6 +371,14 @@ final class Qwen4ForwardRunner: LogitProducer,
     /// of `debugQsaCaptureLayers` is captured; empty in production.
     internal var debugQsaCapturePositions: Set<Int> = []
 
+    /// Test-only (step 8): when non-nil, the merged dense flag (UInt32 [1],
+    /// 1 when `nc ≤ 512`) written by `encodeMerge` is blitted into this shared
+    /// buffer at `position * 4` for every attention layer, so a test can check
+    /// the QSA path is active across the whole run. The flag is a function of
+    /// the position alone, so the attention layers write the same value.
+    /// Production leaves it nil.
+    internal var debugDenseFlags: MTLBuffer?
+
     /// Captured QSA samples keyed by (layer, position); cleared by `reset()`.
     internal private(set) var tappedQsaSamples: [Qwen4QsaSampleKey: Qwen4QsaSample] = [:]
 
@@ -1448,6 +1456,19 @@ final class Qwen4ForwardRunner: LogitProducer,
            debugQsaCapturePositions.contains(position) {
             recordQsaSample(layer: layer, position: position,
                             in: commandBuffer)
+        }
+
+        // Test-only (step 8): record the merged dense flag of every attention
+        // layer at every position. The flag is a function of the position
+        // alone, so the layers write the same value; the blit sits in the same
+        // command buffer as the merge, like the QSA sample above.
+        if let flags = debugDenseFlags,
+           let blit = commandBuffer.makeBlitCommandEncoder() {
+            blit.copy(from: idxDenseBuffer, sourceOffset: 0,
+                      to: flags,
+                      destinationOffset: position * MemoryLayout<UInt32>.size,
+                      size: MemoryLayout<UInt32>.size)
+            blit.endEncoding()
         }
 
         // Attention over the selected positions (dense causal under the

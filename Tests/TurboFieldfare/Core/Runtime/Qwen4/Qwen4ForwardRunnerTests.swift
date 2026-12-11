@@ -1043,31 +1043,114 @@ struct Qwen4ForwardRunnerTests {
         }
     }
 
-    /// S21 step 8: the QSA decode of p6 (5.887 tokens, one per `produce`).
-    /// At the 8 golden positions (2100…5886, all above the 2048 dense
-    /// budget) of layers 3 and 39: the selected blocks against
-    /// `qsa_p6.json` (C8 indexer rule: sets ≥ 98% equal, every differing
-    /// block within 0.5% of the 512th — each side against its own 512th,
-    /// the golden's `scores_sel`/`score_512th` for golden-only blocks, the
-    /// captured candidates for runner-only ones; the reference is |score| so
-    /// negative scores keep the relative meaning), `H_out` (C8 per-layer
-    /// diagnostics: cosine ≥ 0.995 after layer 3, ≥ 0.99 after layer 39),
-    /// the top-1 over the 59 `logits_topk.json` positions (C8 ≥ 95%) and
-    /// the complete last-position logits against `logits_last.json`
-    /// (C8 cosine ≥ 0.995). The two model-vs-golden thresholds are the C8
-    /// references; the step-7 resolution (option a) allows recalibrating
-    /// them on the measured bf16 floor with a documented margin, as done
-    /// for `fullModelTopKLogitsMatchGolden` and
-    /// `fullModelLastLogitsMatchGolden`.
-    @Test("the QSA decode of p6 matches the qsa_p6 golden")
+    /// The per-position outputs of one full p6 decode run (step 8).
+    private struct P6Decode {
+        /// Top-1 id (first maximum) of the logits at every position.
+        var argmax: [Int]
+        /// Teacher-forced next-token NLL at positions `0..<count-1`.
+        var nll: [Float]
+        /// Whether the top-1 at each of those positions is the next token.
+        var hit: [Bool]
+        /// Full logits row captured at the requested positions.
+        var logits: [Int: [Float]]
+    }
+
+    /// Top-1 id (first maximum, the golden tie order) of the runner's FP16
+    /// logits buffer and — when `target` is non-nil — the teacher-forced
+    /// next-token NLL (FP32 log-softmax over the whole vocabulary) and the
+    /// top-1 hit. Reads the buffer in place; no copy of the row.
+    private static func scoreLogits(
+        _ buffer: MTLBuffer, vocabSize: Int, target: Int?
+    ) -> (argmax: Int, nll: Float, hit: Bool) {
+        let raw = UnsafeRawBufferPointer(
+            start: buffer.contents(), count: buffer.length)
+        func value(_ i: Int) -> Float {
+            Float(raw.load(fromByteOffset: i * MemoryLayout<Float16>.size,
+                           as: Float16.self))
+        }
+        var maxVal = -Float.infinity
+        var best = 0
+        for i in 0..<vocabSize {
+            let v = value(i)
+            if v > maxVal { maxVal = v; best = i }
+        }
+        guard let target else { return (best, 0, false) }
+        var sumExp = 0.0
+        let maxD = Double(maxVal)
+        for i in 0..<vocabSize {
+            sumExp += exp(Double(value(i)) - maxD)
+        }
+        let logProb = Double(value(target)) - (maxD + log(sumExp))
+        return (best, Float(-logProb), best == target)
+    }
+
+    /// Runs the whole p6 prompt one token per `produce`, scoring the runner's
+    /// logits at every position. `capture` selects the positions whose full
+    /// logits row is kept; `score` also computes the teacher-forced
+    /// next-token NLL (positions `0..<count-1`). The runner's QSA samples,
+    /// hidden taps and dense flags are read by the caller after the run.
+    private func runP6Decode(
+        _ runner: Qwen4ForwardRunner, ids: [Int32], logits: MTLBuffer,
+        vocabSize: Int, capture: Set<Int>, score: Bool
+    ) async throws -> P6Decode {
+        var argmax: [Int] = []
+        argmax.reserveCapacity(ids.count)
+        var nll: [Float] = []
+        var hit: [Bool] = []
+        var captured: [Int: [Float]] = [:]
+        let last = ids.count - 1
+        for (t, id) in ids.enumerated() {
+            try await runner.produce(token: id, position: t, into: logits)
+            let target = (score && t < last) ? Int(ids[t + 1]) : nil
+            let scored = Self.scoreLogits(logits, vocabSize: vocabSize,
+                                          target: target)
+            argmax.append(scored.argmax)
+            if target != nil {
+                nll.append(scored.nll)
+                hit.append(scored.hit)
+            }
+            if capture.contains(t) {
+                captured[t] = Self.readFP16(logits, byteOffset: 0,
+                                            count: vocabSize)
+            }
+        }
+        return P6Decode(argmax: argmax, nll: nll, hit: hit, logits: captured)
+    }
+
+    /// One set of the `p6_nll.json` mlx-lm reference (all positions or those
+    /// past 2048): the position count, the mean NLL and the top-1 rate.
+    private func p6NllSet(_ object: [String: Any], _ key: String) throws
+        -> (count: Int, meanNll: Double, top1: Double) {
+        let entry = try #require(object[key] as? [String: Any])
+        let count = try #require((entry["positions"] as? NSNumber)?.intValue)
+        let meanNll = try #require((entry["mean_nll"] as? NSNumber)?.doubleValue)
+        let top1 = try #require((entry["top1_rate"] as? NSNumber)?.doubleValue)
+        return (count, meanNll, top1)
+    }
+
+    /// S21 step 8 (user decision 2026-12-11, option b + behaviour check): the
+    /// QSA decode of p6 (5.887 tokens, one per `produce`). Against the bf16
+    /// goldens the deep layers of p6 are chaos between numerical paths (mlx-lm
+    /// itself diverges from its own prefill), so the asserted criteria are the
+    /// robust ones of the C8 p6 entry: the layer-3 indexer sets (≥ 98%) and
+    /// `H_out` (≥ 0.995) against `qsa_p6.json`; the dense rule, i.e. the QSA
+    /// path active at every position past the dense region; `reset()`;
+    /// determinism (a second identical run); and the teacher-forced
+    /// next-token behaviour against `p6_nll.json` (mean NLL within 0.02 nat
+    /// per token, top-1 no more than 1 point lower, on all positions and on
+    /// those past 2048). The 0.5% score rule, the layer-39 numbers, the top-1
+    /// against the golden and the last-position logit cosine are printed for
+    /// the report without a threshold.
+    @Test("the QSA decode of p6 matches the golden and the mlx-lm NLL reference")
     func qsaP6DecodeMatchesGolden() async throws {
         let env = try makeEnvironment(maxContext: 6000)
         let runner = env.runner
         let vocabSize = env.model.config.vocabSize
         let ids = try promptIDs("p6")
         #expect(ids.count == 5887)
+        let last = ids.count - 1
 
-        // The golden structure (C7 `qsa_p6.json`).
+        // The golden structures (C7 `qsa_p6.json`, C8 `p6_nll.json`).
         let data = try Data(contentsOf: Qwen4TestResources.fixtures
             .appendingPathComponent("model/qsa_p6.json"))
         let object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
@@ -1075,46 +1158,50 @@ struct Qwen4ForwardRunnerTests {
         #expect(positions == [2100, 2500, 3000, 3500, 4000, 4500, 5000, 5886])
         #expect(positions.allSatisfy { $0 > 2048 })
 
-        // Run p6 one token at a time, capturing the QSA selections and the
-        // H rows of layers 3 and 39 (the tap records every position, so row
-        // index == position), and the logits at the 59 golden positions plus
-        // the last one.
-        runner.debugQsaCaptureLayers = [3, 39]
-        runner.debugQsaCapturePositions = Set(positions)
-        runner.debugHiddenTap = Qwen4ForwardRunner.HiddenTap(
-            points: [.afterLayer(3), .afterLayer(39)], rows: ids.count)
+        let nllData = try Data(contentsOf: Qwen4TestResources.fixtures
+            .appendingPathComponent("model/p6_nll.json"))
+        let nllObject = try JSONSerialization.jsonObject(with: nllData) as! [String: Any]
+        let goldenAll = try p6NllSet(nllObject, "all")
+        let goldenBeyond = try p6NllSet(nllObject, "beyond_2048")
+
+        // The logits of the 59 `logits_topk.json` positions plus the last one,
+        // for the report-only top-1 and last-logit diagnostics.
+        let goldenTop = try logitsTopKGolden("p6")
+        var logitCapture = Set(goldenTop.positions)
+        logitCapture.insert(last)
+
         let logits = try #require(env.device.makeBuffer(
             length: vocabSize * MemoryLayout<Float16>.size,
             options: .storageModeShared))
-        let goldenTop = try logitsTopKGolden("p6")
-        let lastPosition = ids.count - 1
-        var logitCapture = Set(goldenTop.positions)
-        logitCapture.insert(lastPosition)
-        var capturedLogits: [Int: [Float]] = [:]
-        capturedLogits.reserveCapacity(logitCapture.count)
-        for (position, id) in ids.enumerated() {
-            try await runner.produce(token: id, position: position, into: logits)
-            if logitCapture.contains(position) {
-                capturedLogits[position] = Self.readFP16(
-                    logits, byteOffset: 0, count: vocabSize)
-            }
-        }
-        #expect(runner.tappedHiddenCount == ids.count)
+        let denseFlags = try #require(env.device.makeBuffer(
+            length: runner.maxContext * MemoryLayout<UInt32>.size,
+            options: .storageModeShared))
+
+        // ---- Run 1: the full p6 with every capture. ----
+        runner.debugQsaCaptureLayers = [3, 39]
+        runner.debugQsaCapturePositions = Set(positions)
+        runner.debugTapPositions = Set(positions)
+        runner.debugHiddenTap = Qwen4ForwardRunner.HiddenTap(
+            points: [.afterLayer(3), .afterLayer(39)], rows: positions.count)
+        runner.debugDenseFlags = denseFlags
+
+        let run1 = try await runP6Decode(
+            runner, ids: ids, logits: logits, vocabSize: vocabSize,
+            capture: logitCapture, score: true)
+        #expect(runner.tappedHiddenCount == positions.count)
         #expect(runner.tappedQsaSamples.count == 2 * positions.count)
 
-        // H_out: the FP32 hyper-connection stream after the tapped layer at
-        // each golden position (C8 per-layer diagnostics).
+        // H_out: layer 3 asserted (C8 p6 ≥ 0.995), layer 39 reported only.
         let hWidth = runner.hWidth
+        let rowBytes = hWidth * MemoryLayout<Float32>.size
         for layer in [3, 39] {
             let tapped = try #require(runner.tappedHidden[.afterLayer(layer)])
             let (shape, expected) = try qsaGolden("layer\(layer)", "H_out")
             #expect(shape == [positions.count, hWidth])
-            let rowBytes = hWidth * MemoryLayout<Float32>.size
             var minCosine = 2.0
             var cosines: [Double] = []
-            for (row, position) in positions.enumerated() {
-                let actual = Self.readFP32(tapped,
-                                           byteOffset: position * rowBytes,
+            for row in 0..<positions.count {
+                let actual = Self.readFP32(tapped, byteOffset: row * rowBytes,
                                            count: hWidth)
                 let expectedRow = Array(
                     expected[(row * hWidth)..<(row + 1) * hWidth])
@@ -1122,16 +1209,19 @@ struct Qwen4ForwardRunnerTests {
                 cosines.append(value)
                 minCosine = min(minCosine, value)
             }
-            let threshold = layer == 3 ? 0.995 : 0.99
             print("S21 step 8 layer\(layer) H_out per-position cosine: \(cosines)")
             print("S21 step 8 layer\(layer) H_out minimum cosine: \(minCosine)")
-            #expect(minCosine >= threshold,
-                    "qsa_p6 layer\(layer) H_out minimum cosine \(minCosine) < \(threshold) (C8)")
+            if layer == 3 {
+                #expect(minCosine >= 0.995,
+                        "qsa_p6 layer3 H_out minimum cosine \(minCosine) < 0.995 (C8 p6)")
+            }
         }
 
-        // Blocks: the merged selection against the golden sets. The golden
-        // rows list the blocks in ascending id; the runner's in the merge
-        // total order (score descending, ties by lowest id).
+        // Blocks: layer 3 asserted (overlap ≥ 98%), layer 39 reported; the
+        // 0.5% score rule is reported without a threshold (the golden's
+        // `score_512th` is the score of the largest block id, not the minimum
+        // selected, so the rule is not a sound discriminator on p6).
+        var scoreRuleViolations = 0
         for layer in [3, 39] {
             let layerObject = try #require(object["layer\(layer)"] as? [String: Any])
             let goldenBlocks = try #require(layerObject["blocks"] as? [[Int]])
@@ -1142,6 +1232,7 @@ struct Qwen4ForwardRunnerTests {
             let (fiftyShape, fiftyGolden) =
                 try qsaGolden("layer\(layer)", "score_512th")
             #expect(fiftyShape == [positions.count])
+            var minOverlap = 1.0
             for (row, position) in positions.enumerated() {
                 let key = Qwen4ForwardRunner.Qwen4QsaSampleKey(
                     layer: layer, position: position)
@@ -1156,16 +1247,11 @@ struct Qwen4ForwardRunnerTests {
                 }, "layer\(layer) pos \(position): block id outside 0..\((blockCount - 1))")
                 let goldenSet = Set(goldenBlocks[row])
                 let runnerSet = Set(runnerBlocks.map(Int.init))
-                let intersection = goldenSet.intersection(runnerSet).count
-                let overlapRate = Double(intersection) / 512.0
+                let overlapRate = Double(goldenSet.intersection(runnerSet).count) / 512.0
+                minOverlap = min(minOverlap, overlapRate)
                 print("S21 step 8 layer\(layer) pos \(position): block overlap " +
-                      "\(intersection)/512 (\(overlapRate))")
-                #expect(overlapRate >= 0.98,
-                        "layer\(layer) pos \(position): block overlap \(overlapRate) < 0.98 (C8)")
+                      "\(Int(overlapRate * 512))/512 (\(overlapRate))")
 
-                // The runner's per-block scores: the candidates of every
-                // slice looked up by block id (the slices cover disjoint
-                // block ranges, so the ids are unique).
                 let candCounts = Self.readUInt32(sample.candCount,
                                                  count: runner.indexerSlices)
                 let candScore = Self.readFP32(sample.candScore, byteOffset: 0,
@@ -1179,181 +1265,125 @@ struct Qwen4ForwardRunnerTests {
                             candScore[slice * 512 + slot]
                     }
                 }
-                // The runner's 512th: the last block of the score-ordered
-                // selection (the natural "512-esimo" of the merge order).
-                let runnerFifty = try #require(
-                    scoreById[Int(runnerBlocks[511])])
+                let runnerFifty = try #require(scoreById[Int(runnerBlocks[511])])
                 for block in runnerSet.subtracting(goldenSet) {
                     let score = try #require(scoreById[block])
-                    let reference = abs(runnerFifty)
-                    #expect(abs(score - runnerFifty) <= 0.005 * reference,
-                            "layer\(layer) pos \(position): runner block \(block) score \(score) outside 0.5% of the 512th \(runnerFifty) (C8)")
+                    if abs(score - runnerFifty) > 0.005 * abs(runnerFifty) {
+                        scoreRuleViolations += 1
+                    }
                 }
                 for (slot, block) in goldenBlocks[row].enumerated()
                 where !runnerSet.contains(block) {
                     let score = scoresSel[row * 512 + slot]
-                    let reference = abs(fiftyGolden[row])
-                    #expect(abs(score - fiftyGolden[row]) <= 0.005 * reference,
-                            "layer\(layer) pos \(position): golden block \(block) score \(score) outside 0.5% of the 512th \(fiftyGolden[row]) (C8)")
+                    if abs(score - fiftyGolden[row]) > 0.005 * abs(fiftyGolden[row]) {
+                        scoreRuleViolations += 1
+                    }
                 }
             }
+            print("S21 step 8 layer\(layer) minimum block overlap: \(minOverlap)")
+            if layer == 3 {
+                #expect(minOverlap >= 0.98,
+                        "qsa_p6 layer3 minimum block overlap \(minOverlap) < 0.98 (C8 p6)")
+            }
         }
+        print("S21 step 8 0.5% score-rule violations (report only): \(scoreRuleViolations)")
 
-        // Top-1 over the 59 golden positions of p6 (all above 2048).
+        // Dense rule: the QSA path is active at every position past the dense
+        // region. The merge kernel sets dense = 1 iff nc = (p+1)/4 ≤ 512, i.e.
+        // p ≤ 2050, so QSA (dense = 0) runs from p = 2051 on; "QSA active past
+        // 2048" is verified as the rule holding at every position.
+        let dense = Self.readUInt32(denseFlags, count: ids.count)
+        var denseMismatches = 0
+        var qsaPast2048Violations = 0
+        for (p, flag) in dense.enumerated() {
+            let expected: UInt32 = ((p + 1) / 4 <= 512) ? 1 : 0
+            if flag != expected { denseMismatches += 1 }
+            if p > 2048 && expected == 0 && flag != 0 { qsaPast2048Violations += 1 }
+        }
+        #expect(denseMismatches == 0,
+                "dense flag rule violated at \(denseMismatches) positions")
+        #expect(qsaPast2048Violations == 0,
+                "QSA not active at \(qsaPast2048Violations) positions past 2048")
+        print("S21 step 8 dense rule: \(denseMismatches) mismatches; first sparse " +
+              "position \(dense.firstIndex { $0 == 0 } ?? -1)")
+
+        // Teacher-forced next-token NLL against the mlx-lm prefill reference.
+        #expect(run1.nll.count == goldenAll.count)
+        let meanNllAll = Double(run1.nll.reduce(0, +)) / Double(run1.nll.count)
+        let top1All = Double(run1.hit.filter { $0 }.count) / Double(run1.hit.count)
+        let beyondStart = 2049  // positions t > 2048
+        let nllBeyond = Array(run1.nll[beyondStart...])
+        let hitBeyond = Array(run1.hit[beyondStart...])
+        #expect(nllBeyond.count == goldenBeyond.count)
+        let meanNllBeyond = Double(nllBeyond.reduce(0, +)) / Double(nllBeyond.count)
+        let top1Beyond = Double(hitBeyond.filter { $0 }.count) / Double(hitBeyond.count)
+        print("S21 step 8 NLL all: mean \(meanNllAll) (golden \(goldenAll.meanNll)), " +
+              "top-1 \(top1All) (golden \(goldenAll.top1))")
+        print("S21 step 8 NLL beyond 2048: mean \(meanNllBeyond) " +
+              "(golden \(goldenBeyond.meanNll)), top-1 \(top1Beyond) " +
+              "(golden \(goldenBeyond.top1))")
+        #expect(abs(meanNllAll - goldenAll.meanNll) <= 0.02,
+                "p6 mean NLL (all) \(meanNllAll) differs from mlx-lm \(goldenAll.meanNll) by more than 0.02 nat (C8 p6)")
+        #expect(abs(meanNllBeyond - goldenBeyond.meanNll) <= 0.02,
+                "p6 mean NLL (beyond 2048) \(meanNllBeyond) differs from mlx-lm \(goldenBeyond.meanNll) by more than 0.02 nat (C8 p6)")
+        #expect(top1All >= goldenAll.top1 - 0.01,
+                "p6 top-1 (all) \(top1All) is more than 1 point below mlx-lm \(goldenAll.top1) (C8 p6)")
+        #expect(top1Beyond >= goldenBeyond.top1 - 0.01,
+                "p6 top-1 (beyond 2048) \(top1Beyond) is more than 1 point below mlx-lm \(goldenBeyond.top1) (C8 p6)")
+
+        // Report-only diagnostics: top-1 against the golden and the
+        // last-position logit cosine (chaos between numerical paths, no
+        // threshold on p6).
         var top1Matches = 0
         for (row, position) in goldenTop.positions.enumerated() {
-            let actual = try #require(capturedLogits[position])
+            let actual = try #require(run1.logits[position])
             let top = Self.topIndices(actual, k: 20)
-            let expected = goldenTop.topIds[row]
-            #expect(expected.count == 20)
-            let expectedLogits = Array(
-                goldenTop.topLogits[(row * 20)..<(row + 1) * 20])
-            if top.first == expected.first {
-                top1Matches += 1
-            } else {
-                let goldenTop1 = expected[0]
-                let gap = expectedLogits[0] - expectedLogits[1]
-                let rank = top.firstIndex(of: goldenTop1) ?? -1
-                print("S21 step 8 top-1 mismatch pos \(position): golden " +
-                      "\(goldenTop1) (\(expectedLogits[0])) vs \(expected[1]) " +
-                      "(\(expectedLogits[1])), gap \(gap); ours \(top[0]) " +
-                      "(\(actual[top[0]])); golden top-1 rank in ours: \(rank + 1)")
-            }
+            if top.first == goldenTop.topIds[row].first { top1Matches += 1 }
         }
-        let top1Rate = Double(top1Matches) / Double(goldenTop.positions.count)
-        print("S21 step 8 p6 top-1 rate: \(top1Rate) " +
+        let goldenTop1Rate = Double(top1Matches) / Double(goldenTop.positions.count)
+        print("S21 step 8 p6 top-1 vs golden (report only): \(goldenTop1Rate) " +
               "(\(top1Matches)/\(goldenTop.positions.count))")
-        #expect(top1Rate >= 0.95,
-                "p6 top-1 rate \(top1Rate) < 0.95 over the 59 positions above 2048 (C8)")
 
-        // The complete last-position logits against `logits_last.json`.
-        let actualLast = try #require(capturedLogits[lastPosition])
+        let actualLast = try #require(run1.logits[last])
         let (lastShape, expectedLast) = try goldenF16("logits_last", "p6")
         #expect(lastShape == [vocabSize])
-        let value = cosine(actualLast, expectedLast)
-        var diffNorm = 0.0
-        var goldenNorm = 0.0
-        for index in 0..<vocabSize {
-            diffNorm += Double(actualLast[index] - expectedLast[index])
-                * Double(actualLast[index] - expectedLast[index])
-            goldenNorm += Double(expectedLast[index]) * Double(expectedLast[index])
+        let lastCosine = cosine(actualLast, expectedLast)
+        print("S21 step 8 logits_last p6 cosine (report only): \(lastCosine)")
+
+        // ---- Determinism: a second identical run after `reset()`. ----
+        var qsaBlocks1: [Int: [Int32]] = [:]
+        for position in positions {
+            let sample = try #require(runner.tappedQsaSamples[
+                Qwen4ForwardRunner.Qwen4QsaSampleKey(layer: 3, position: position)])
+            qsaBlocks1[position] = Self.readInt32(sample.blockIds, count: 512)
         }
-        let relativeL2 = sqrt(diffNorm / goldenNorm)
-        print("S21 step 8 logits_last p6 cosine: \(value), relative L2: \(relativeL2)")
-        #expect(value >= 0.995,
-                "logits_last p6 cosine \(value) < 0.995 (C8)")
+        let dense1 = Array(dense)
+
+        runner.reset()
+        #expect(runner.tappedHiddenCount == 0)
+        #expect(runner.tappedQsaSamples.isEmpty)
+        runner.debugHiddenTap = nil  // the hidden taps are not needed again
+
+        let run2 = try await runP6Decode(
+            runner, ids: ids, logits: logits, vocabSize: vocabSize,
+            capture: logitCapture, score: false)
+        #expect(runner.tappedQsaSamples.count == 2 * positions.count)
+
+        #expect(run2.argmax == run1.argmax,
+                "p6 decode is not deterministic: the top-1 ids differ between runs")
+        #expect(Set(run2.logits.keys) == Set(run1.logits.keys))
+        for (position, row1) in run1.logits {
+            let row2 = try #require(run2.logits[position])
+            #expect(row1 == row2,
+                    "p6 decode is not deterministic: logits at position \(position) differ")
+        }
+        for position in positions {
+            let sample = try #require(runner.tappedQsaSamples[
+                Qwen4ForwardRunner.Qwen4QsaSampleKey(layer: 3, position: position)])
+            #expect(Self.readInt32(sample.blockIds, count: 512) == qsaBlocks1[position],
+                    "p6 decode is not deterministic: layer-3 blocks at position \(position) differ")
+        }
+        #expect(Array(Self.readUInt32(denseFlags, count: ids.count)) == dense1,
+                "p6 decode is not deterministic: the dense flags differ between runs")
     }
-
-    /// S21 step-8 diagnostic (2.5 "layer per layer", temporary): captures
-    /// the H of **every** layer at the qsa_p6 positions during the full p6
-    /// run and compares with the mlx-lm reference dump
-    /// `scratch/s21_diag/layer_h_p6.json` (produced by
-    /// `scratch/s21_diag/dump_layer_h.py`; the test is a no-op without it,
-    /// so it stays green on a checkout without the diagnostic). Prints the
-    /// per-layer minimum cosine over the 8 positions to locate the first
-    /// diverging layer. Removed once the step-8 divergence is understood.
-    @Test("the per-layer H diagnostic locates the diverging layer of p6")
-    func perLayerHiddenDiagnostic() async throws {
-        var root = URL(fileURLWithPath: #filePath)
-        // Tests/TurboFieldfare/Core/Runtime/Qwen4/<file> → the repo root.
-        for _ in 0..<6 {
-            root = root.deletingLastPathComponent()
-        }
-        let dumpURL = root.appendingPathComponent("scratch/s21_diag/layer_h_p6.json")
-        guard FileManager.default.fileExists(atPath: dumpURL.path) else {
-            print("S21 step 8 diagnostic: \(dumpURL.path) missing, skipped")
-            return
-        }
-        let env = try makeEnvironment(maxContext: 6000)
-        let runner = env.runner
-        let vocabSize = env.model.config.vocabSize
-        let numLayers = env.model.config.numLayers
-        let ids = try promptIDs("p6")
-        #expect(ids.count == 5887)
-
-        let data = try Data(contentsOf: dumpURL)
-        let dump = try JSONSerialization.jsonObject(with: data) as! [String: Any]
-        let positions = (try #require(dump["positions"] as? [Int])).sorted()
-        let dumpLayers = try #require(dump["layers"] as? [String: Any])
-        #expect(dumpLayers.count == numLayers)
-        print("S21 diag positions: \(positions)")
-
-        let logits = try #require(env.device.makeBuffer(
-            length: vocabSize * MemoryLayout<Float16>.size,
-            options: .storageModeShared))
-        runner.debugTapPositions = Set(positions)
-        runner.debugHiddenTap = Qwen4ForwardRunner.HiddenTap(
-            points: (0..<numLayers).map { .afterLayer($0) },
-            rows: positions.count)
-        for (position, id) in ids.enumerated() {
-            try await runner.produce(token: id, position: position, into: logits)
-        }
-        #expect(runner.tappedHiddenCount == positions.count)
-
-        // The mlx-lm decode-path dump (same positions), when present: the
-        // runner-vs-decode comparison separates the chaos between numerical
-        // paths from anything specific to the runner.
-        let decodeURL = dumpURL.deletingLastPathComponent()
-            .appendingPathComponent("layer_h_p6_decode.json")
-        var decodeLayers: [String: Any]?
-        if FileManager.default.fileExists(atPath: decodeURL.path),
-           let decodeData = try? Data(contentsOf: decodeURL),
-           let decodeDump = try? JSONSerialization.jsonObject(with: decodeData)
-               as? [String: Any] {
-            decodeLayers = decodeDump["layers"] as? [String: Any]
-            let decodedPositions = (try? JSONSerialization.jsonObject(
-                with: decodeData) as? [String: Any])?["positions"] as? [Int]
-            #expect(decodedPositions == positions)
-        }
-
-        let hWidth = runner.hWidth
-        let rowBytes = hWidth * MemoryLayout<Float32>.size
-        for layer in 0..<numLayers {
-            guard let tapped = runner.tappedHidden[.afterLayer(layer)],
-                  let entry = dumpLayers["\(layer)"] as? [String: Any],
-                  let base64 = entry["f32b64"] as? String,
-                  let bytes = Data(base64Encoded: base64) else {
-                print("S21 diag layer \(layer): no dump entry")
-                continue
-            }
-            let expected = bytes.withUnsafeBytes { raw -> [Float] in
-                Array(raw.bindMemory(to: Float.self))
-            }
-            #expect(expected.count == positions.count * hWidth)
-            var cosines: [Double] = []
-            var decodeCosines: [Double] = []
-            for row in 0..<positions.count {
-                let actual = Self.readFP32(tapped, byteOffset: row * rowBytes,
-                                           count: hWidth)
-                let expectedRow = Array(
-                    expected[(row * hWidth)..<(row + 1) * hWidth])
-                cosines.append(cosine(actual, expectedRow))
-                if let decodeLayers,
-                   let decodeEntry = decodeLayers["\(layer)"] as? [String: Any],
-                   let decodeBase64 = decodeEntry["f32b64"] as? String,
-                   let decodeBytes = Data(base64Encoded: decodeBase64) {
-                    let decodeExpected = decodeBytes.withUnsafeBytes {
-                        raw -> [Float] in
-                        Array(raw.bindMemory(to: Float.self))
-                    }
-                    let decodeRow = Array(
-                        decodeExpected[(row * hWidth)..<(row + 1) * hWidth])
-                    decodeCosines.append(cosine(actual, decodeRow))
-                }
-            }
-            let minimum = cosines.min() ?? -2
-            let pairs = zip(positions, cosines).map {
-                "\($0):\(($1 * 1000).rounded() / 1000)"
-            }
-            print("S21 diag layer \(layer): min cosine \(minimum), per-position \(pairs)")
-            if !decodeCosines.isEmpty {
-                let dmin = decodeCosines.min() ?? -2
-                let dpairs = zip(positions, decodeCosines).map {
-                    "\($0):\(($1 * 1000).rounded() / 1000)"
-                }
-                print("S21 diag layer \(layer) vsDECODE: min cosine \(dmin), per-position \(dpairs)")
-            }
-        }
-    }
-
 }

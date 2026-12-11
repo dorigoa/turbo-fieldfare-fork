@@ -1,0 +1,15 @@
+{
+ "prompt": "p6",
+ "num_tokens": 5887,
+ "threshold": 2048,
+ "all": {
+  "positions": 5886,
+  "mean_nll": 2.102972726371472,
+  "top1_rate": 0.6856948691811077
+ },
+ "beyond_2048": {
+  "positions": 3837,
+  "mean_nll": 1.9853474629680286,
+  "top1_rate": 0.6755277560594214
+ }
+}
