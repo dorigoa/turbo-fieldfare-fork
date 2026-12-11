@@ -53,11 +53,20 @@ struct Qwen4ForwardRunnerTests {
         return (shape, floats)
     }
 
+    /// Decode a C7 golden entry of raw integers (`router_top_ids`: a list
+    /// of lists, not base64).
+    private func goldenInts(_ file: String, _ key: String) throws -> [[Int]] {
+        let data = try Data(contentsOf: Qwen4TestResources.fixtures
+            .appendingPathComponent("model/\(file).json"))
+        let object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        return try #require(object[key] as? [[Int]])
+    }
+
     private func cosine(_ lhs: [Float], _ rhs: [Float]) -> Double {
         var dot = 0.0, normL = 0.0, normR = 0.0
         for index in 0..<lhs.count {
             dot += Double(lhs[index]) * Double(rhs[index])
-            normL += Double(lhs[index]) * Double(rhs[index])
+            normL += Double(lhs[index]) * Double(lhs[index])
             normR += Double(rhs[index]) * Double(rhs[index])
         }
         return dot / (sqrt(normL) * sqrt(normR))
@@ -253,5 +262,183 @@ struct Qwen4ForwardRunnerTests {
         print("S21 step 3 layer 0 state_heads0to3 cosine \(stateCosine)")
         #expect(stateCosine >= 0.995,
                 "layer 0 state_heads0to3 cosine \(stateCosine) < 0.995 (C8)")
+    }
+
+    /// S21 step 4: the layer-0 MLP GR and MoE block reproduce the mlx-lm
+    /// golden `layer0_internals.json` MoE keys for all five tokens of p0
+    /// (C8: cosine ≥ 0.995 per quantity). `router_top_ids` must be identical
+    /// except for annotated near-ties (the step-4 card). Same prefix pattern
+    /// as step 3: the work buffers hold the last token of a run, so the test
+    /// re-runs each prefix and reads the internals of token `end`.
+    @Test("the layer-0 MoE matches the mlx-lm golden")
+    func layer0MoEMatchesGolden() async throws {
+        let env = try makeEnvironment()
+        let runner = env.runner
+        let hiddenSize = runner.model.config.hiddenSize
+        let ids = try promptIDs("p0")
+        #expect(ids.count == 5)
+        let logits = try #require(env.device.makeBuffer(
+            length: env.model.config.vocabSize * MemoryLayout<Float16>.size,
+            options: .storageModeShared))
+
+        struct RowSpec {
+            let byteOffset: Int
+            let count: Int
+            let isFP32: Bool
+            init(_ byteOffset: Int, _ count: Int, _ isFP32: Bool) {
+                self.byteOffset = byteOffset
+                self.count = count
+                self.isFP32 = isFP32
+            }
+        }
+        let specs: [String: RowSpec] = [
+            "gr_mlp_x": RowSpec(0, hiddenSize, false),
+            "gr_mlp_inj": RowSpec(0, runner.hcCount, true),
+            "router_logits": RowSpec(0, env.model.config.numExperts, true),
+            "router_top_weights": RowSpec(0, env.model.config.topKExperts, true),
+            "routed_out": RowSpec(0, hiddenSize, false),
+            "shared_out": RowSpec(0, hiddenSize, false),
+            "moe_out": RowSpec(0, hiddenSize, false),
+            "H_out": RowSpec(0, runner.hWidth, true),
+        ]
+
+        var actual: [String: [[Float]]] = [:]
+        var actualIDs: [[Int]] = []
+        for end in 0..<ids.count {
+            runner.reset()
+            runner.debugInternalsLayer = 0
+            runner.debugStopAfterLayer = 0
+            for position in 0...end {
+                try await runner.produce(
+                    token: ids[position], position: position, into: logits)
+            }
+            let tapped = runner.tappedInternals
+            guard !tapped.isEmpty else {
+                Issue.record("no internals tapped after prefix \(end)"); return
+            }
+            for (key, spec) in specs {
+                guard let buffer = tapped[key] else {
+                    Issue.record("missing internal \(key)"); return
+                }
+                let row = spec.isFP32
+                    ? Self.readFP32(buffer, byteOffset: spec.byteOffset, count: spec.count)
+                    : Self.readFP16(buffer, byteOffset: spec.byteOffset, count: spec.count)
+                actual[key, default: []].append(row)
+            }
+            guard let idsBuffer = tapped["router_top_ids"] else {
+                Issue.record("missing internal router_top_ids"); return
+            }
+            let raw = UnsafeRawBufferPointer(start: idsBuffer.contents(),
+                                             count: idsBuffer.length)
+            actualIDs.append((0..<env.model.config.topKExperts).map {
+                Int(raw.load(fromByteOffset: $0 * MemoryLayout<UInt32>.size,
+                             as: UInt32.self))
+            })
+        }
+
+        // C8: cosine ≥ 0.995 for every float internal quantity, over all
+        // rows.
+        for key in specs.keys.sorted() {
+            let (shape, goldenRows) = try golden("layer0_internals", key)
+            let rows = try #require(actual[key])
+            #expect(rows.count == shape[0],
+                    "\(key): tapped \(rows.count) rows, golden \(shape[0])")
+            let rowElements = goldenRows.count / shape[0]
+            var minCosine = 2.0
+            for row in rows.indices {
+                let actualRow = rows[row]
+                #expect(actualRow.count == rowElements,
+                        "\(key) row \(row): \(actualRow.count) values, golden \(rowElements)")
+                let expected = Array(
+                    goldenRows[(row * rowElements)..<(row + 1) * rowElements])
+                minCosine = min(minCosine, cosine(actualRow, expected))
+            }
+            print("S21 step 4 layer 0 \(key): min cosine \(minCosine)")
+            #expect(minCosine >= 0.995,
+                    "layer 0 \(key) min cosine \(minCosine) < 0.995 (C8)")
+        }
+
+        // router_top_ids: identical, except near-ties. A row may differ only
+        // through (nearly) equal experts: at a rank where the ids differ the
+        // golden and the runner weight must be within 1e-3 (a tie swap
+        // changes almost nothing), and an expert at the top-8 boundary may
+        // swap in only when its golden and runner logits are within 1e-2.
+        // Every difference is annotated with the two values in play (the
+        // step-4 card).
+        let goldenIDs = try goldenInts("layer0_internals", "router_top_ids")
+        #expect(goldenIDs.count == ids.count)
+        let (_, goldenWeights) = try golden("layer0_internals", "router_top_weights")
+        let (_, goldenLogits) = try golden("layer0_internals", "router_logits")
+        let runnerWeights = try #require(actual["router_top_weights"])
+        let runnerLogits = try #require(actual["router_logits"])
+        let numExperts = env.model.config.numExperts
+        for row in 0..<ids.count {
+            #expect(actualIDs[row].count == goldenIDs[row].count)
+            if actualIDs[row] == goldenIDs[row] { continue }
+            var notes: [String] = []
+            for slot in goldenIDs[row].indices
+            where actualIDs[row][slot] != goldenIDs[row][slot] {
+                let goldenWeight = goldenWeights[row * goldenIDs[row].count + slot]
+                let runnerWeight = runnerWeights[row][slot]
+                let delta = abs(goldenWeight - runnerWeight)
+                notes.append("slot \(slot): golden \(goldenIDs[row][slot]) "
+                    + "(w \(goldenWeight)) vs runner \(actualIDs[row][slot]) "
+                    + "(w \(runnerWeight)), Δw \(delta)")
+                #expect(delta <= 1e-3,
+                        "row \(row) \(notes[notes.count - 1]): ids differ beyond a near-tie")
+            }
+            let goldenSet = Set(goldenIDs[row])
+            let runnerSet = Set(actualIDs[row])
+            for expert in goldenSet.symmetricDifference(runnerSet) {
+                let goldenLogit = goldenLogits[row * numExperts + expert]
+                let runnerLogit = runnerLogits[row][expert]
+                let delta = abs(goldenLogit - runnerLogit)
+                notes.append("boundary expert \(expert): golden logit "
+                    + "\(goldenLogit) vs runner \(runnerLogit), Δ \(delta)")
+                #expect(delta <= 1e-2,
+                        "row \(row) \(notes[notes.count - 1]): boundary swap beyond a near-tie")
+            }
+            print("S21 step 4 row \(row) router_top_ids near-ties: \(notes)")
+        }
+        print("S21 step 4 router_top_ids compared over \(ids.count) rows")
+    }
+
+    /// S21 step 4: `H` after the complete layer 0 (mixer + MoE inject)
+    /// matches `hidden_p0.json → layer0` for all five tokens of p0 (C8:
+    /// cosine ≥ 0.995 after layer 0). The `.afterLayer(0)` tap blits `H`
+    /// per token, so a single run records all five rows.
+    @Test("the layer-0 hidden state matches the hidden_p0 golden")
+    func layer0HiddenMatchesGolden() async throws {
+        let env = try makeEnvironment()
+        let runner = env.runner
+        let ids = try promptIDs("p0")
+        #expect(ids.count == 5)
+        let logits = try #require(env.device.makeBuffer(
+            length: env.model.config.vocabSize * MemoryLayout<Float16>.size,
+            options: .storageModeShared))
+
+        runner.debugHiddenTap = Qwen4ForwardRunner.HiddenTap(
+            points: [.afterLayer(0)], rows: ids.count)
+        runner.debugStopAfterLayer = 0
+        for (position, id) in ids.enumerated() {
+            try await runner.produce(token: id, position: position, into: logits)
+        }
+        #expect(runner.tappedHiddenCount == ids.count)
+        let tapped = try #require(runner.tappedHidden[.afterLayer(0)])
+        let (shape, goldenRows) = try golden("hidden_p0", "layer0")
+        #expect(shape == [ids.count, runner.hWidth])
+
+        let rowBytes = runner.hWidth * MemoryLayout<Float32>.size
+        var minCosine = 2.0
+        for row in 0..<ids.count {
+            let actual = Self.readFP32(tapped, byteOffset: row * rowBytes,
+                                       count: runner.hWidth)
+            let expected = Array(
+                goldenRows[(row * runner.hWidth)..<(row + 1) * runner.hWidth])
+            minCosine = min(minCosine, cosine(actual, expected))
+        }
+        print("S21 step 4 hidden_p0 layer0 minimum cosine: \(minCosine)")
+        #expect(minCosine >= 0.995,
+                "hidden_p0 layer0 minimum cosine \(minCosine) < 0.995 (C8)")
     }
 }

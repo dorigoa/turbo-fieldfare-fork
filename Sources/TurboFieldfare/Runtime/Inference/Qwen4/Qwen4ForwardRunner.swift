@@ -4,8 +4,9 @@ import Metal
 /// Token-at-a-time decode runner for Qwen4 (S21).
 ///
 /// Step 2 skeleton: embedding → hyper-connection tile → final GR mixer →
-/// lm_head GEMV, with no transformer layers yet (steps 3–6 add the GR
-/// blocks, DeltaNet, PLE, attention and MoE). Prefill v1 is one token per
+/// lm_head GEMV. Step 3 added the layer-0 attention GR and Gated DeltaNet;
+/// step 4 adds the layer-0 MLP GR and MoE block. Steps 5–7 add PLE,
+/// attention and the full 40-layer loop. Prefill v1 is one token per
 /// `produce` call, like Qwen3.6's `produce`; the Qwen4 cache advances in
 /// lockstep.
 ///
@@ -50,6 +51,12 @@ final class Qwen4ForwardRunner: LogitProducer,
     let qwenNorms: QwenNorms
     let deltaPrep: QwenDeltaNetPrep
     let deltaScan: QwenDeltaNetScan
+    /// BF16 router GEMV + FP32 top-8 (S14); not the Qwen3.6 FP16 router.
+    let router4: Qwen4Router
+    /// Qwen3.6 router chain reused for the shared-expert scalar sigmoid.
+    let qwenRouter: QwenRouter
+    /// The Qwen3.6 MoE kernels reused for Qwen4 (S13; C5 blob layout).
+    let moe: QwenMoE
 
     // MARK: - Work buffers (one decode row; prefill v1 is token at a time)
 
@@ -106,6 +113,62 @@ final class Qwen4ForwardRunner: LogitProducer,
     /// Mixer output `y` (out projection), FP16 [hiddenSize] (golden
     /// `mixer_out`).
     let layerOutputBuffer: MTLBuffer
+
+    // MoE work buffers (step 4). One set, reused per layer like the layer
+    // buffers above.
+
+    /// MLP GR work buffers: dedicated to the MLP GR (the attention GR keeps
+    /// its own) so the tapped `gr_attn_*` internals survive the MoE pass.
+    /// MLP GR norm output `n`, FP16 [hWidth].
+    let mlpNormBuffer: MTLBuffer
+    /// MLP GR `d`, FP16 [hcLowRank + hcCount].
+    let mlpDownBuffer: MTLBuffer
+    /// MLP GR `a`, FP16 [hcLowRank].
+    let mlpActBuffer: MTLBuffer
+    /// MLP GR W_up output `g`, FP16 [hWidth].
+    let mlpUpBuffer: MTLBuffer
+    /// MLP GR output `x` (the MoE input), FP16 [hiddenSize] (golden
+    /// `gr_mlp_x`).
+    let mlpOutputBuffer: MTLBuffer
+    /// MLP GR inject `inj_m`, FP32 [hcCount] (golden `gr_mlp_inj`).
+    let mlpInjectBuffer: MTLBuffer
+    /// BF16 router GEMV output, FP32 [numExperts] (golden `router_logits`).
+    let routerLogitsBuffer: MTLBuffer
+    /// Top-`topK` expert ids, UInt32 [topK] (golden `router_top_ids`).
+    let routerTopIdsBuffer: MTLBuffer
+    /// Renormalized top-`topK` weights, FP32 [topK] (golden
+    /// `router_top_weights`).
+    let routerTopWeightsBuffer: MTLBuffer
+    /// Routed expert SiLU activations, FP16 [topK · moeIntermediateSize].
+    let expertActsBuffer: MTLBuffer
+    /// Unweighted per-slot down projections, FP16 [topK · hiddenSize].
+    let routedOutBuffer: MTLBuffer
+    /// Shared-expert activations, FP16 [moeIntermediateSize].
+    let sharedActsBuffer: MTLBuffer
+    /// Shared-expert down projection (pre-gate), FP16 [hiddenSize] (golden
+    /// `shared_out`; the golden carries the positive `sg` factor, so the
+    /// cosine is unaffected, like Qwen3.6).
+    let sharedOutBuffer: MTLBuffer
+    /// Shared-expert scalar gate `sg`, FP16 [1].
+    let sharedGateBuffer: MTLBuffer
+    /// Routed weighted sum Σ w·down, FP16 [hiddenSize] (golden `routed_out`).
+    let routedSumBuffer: MTLBuffer
+    /// MoE block output `y` = routed + sg·shared, FP16 [hiddenSize] (golden
+    /// `moe_out`).
+    let moeOutBuffer: MTLBuffer
+    /// Zero [hiddenSize] FP16: the `encodeResidual` residual input (Qwen4
+    /// has no residual inside the block; the inject is separate).
+    let zeroHiddenBuffer: MTLBuffer
+    /// Zero [1] FP16: the `encodeResidual` gate for the routed-sum tap.
+    let zeroScalarBuffer: MTLBuffer
+    /// One C5-layout blob per layer holding the three resident shared-expert
+    /// tensors (gate/up/down weights, scales, biases), blitted at init like
+    /// Qwen3.6's `stageAllSharedExpertBlobs`.
+    let sharedBlobBuffers: [MTLBuffer]
+    /// Test-only: `H` right after the DeltaNet inject of the tapped layer
+    /// (golden `H_mid`). The MLP inject (step 4) updates `H` in place, so
+    /// the value is blit here while it is still the mid-layer one.
+    let hMidSnapshotBuffer: MTLBuffer
 
     // MARK: - Debug taps (test-only)
 
@@ -196,6 +259,9 @@ final class Qwen4ForwardRunner: LogitProducer,
         self.qwenNorms = try QwenNorms(context: context)
         self.deltaPrep = try QwenDeltaNetPrep(context: context)
         self.deltaScan = try QwenDeltaNetScan(context: context)
+        self.router4 = try Qwen4Router(context: context)
+        self.qwenRouter = try QwenRouter(context: context)
+        self.moe = try QwenMoE(context: context)
 
         self.embeddedBuffer = try Self.makeWorkBuffer(
             device: context.device, elementCount: hiddenSize,
@@ -273,6 +339,125 @@ final class Qwen4ForwardRunner: LogitProducer,
         self.layerOutputBuffer = try Self.makeWorkBuffer(
             device: context.device, elementCount: hiddenSize,
             element: Float16.self, name: "qwen4LayerOutput")
+
+        // MoE block (step 4).
+        let inter = cfg.moeIntermediateSize
+        let slots = cfg.topKExperts
+        self.mlpNormBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: hWidth,
+            element: Float16.self, name: "qwen4MLPGRNorm")
+        self.mlpDownBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: hcLowRank + hcCount,
+            element: Float16.self, name: "qwen4MLPGRDown")
+        self.mlpActBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: hcLowRank,
+            element: Float16.self, name: "qwen4MLPGRAct")
+        self.mlpUpBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: hWidth,
+            element: Float16.self, name: "qwen4MLPGRUp")
+        self.mlpOutputBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: hiddenSize,
+            element: Float16.self, name: "qwen4MLPGROutput")
+        self.mlpInjectBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: hcCount,
+            element: Float32.self, name: "qwen4MLPGRInject")
+        self.routerLogitsBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: cfg.numExperts,
+            element: Float32.self, name: "qwen4RouterLogits")
+        self.routerTopIdsBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: slots,
+            element: UInt32.self, name: "qwen4RouterTopIds")
+        self.routerTopWeightsBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: slots,
+            element: Float32.self, name: "qwen4RouterTopWeights")
+        self.expertActsBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: slots * inter,
+            element: Float16.self, name: "qwen4ExpertActs")
+        self.routedOutBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: slots * hiddenSize,
+            element: Float16.self, name: "qwen4RoutedOut")
+        self.sharedActsBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: inter,
+            element: Float16.self, name: "qwen4SharedActs")
+        self.sharedOutBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: hiddenSize,
+            element: Float16.self, name: "qwen4SharedOut")
+        self.sharedGateBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: 1,
+            element: Float16.self, name: "qwen4SharedGate")
+        self.routedSumBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: hiddenSize,
+            element: Float16.self, name: "qwen4RoutedSum")
+        self.moeOutBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: hiddenSize,
+            element: Float16.self, name: "qwen4MoEOut")
+        self.zeroHiddenBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: hiddenSize,
+            element: Float16.self, name: "qwen4ZeroHidden")
+        self.zeroScalarBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: 1,
+            element: Float16.self, name: "qwen4ZeroScalar")
+        memset(zeroHiddenBuffer.contents(), 0, zeroHiddenBuffer.length)
+        memset(zeroScalarBuffer.contents(), 0, zeroScalarBuffer.length)
+        self.hMidSnapshotBuffer = try Self.makeWorkBuffer(
+            device: context.device, elementCount: hWidth,
+            element: Float32.self, name: "qwen4HMidSnapshot")
+        self.sharedBlobBuffers = try Self.stageSharedExpertBlobs(
+            device: context.device, queue: context.queue, model: model,
+            hidden: hiddenSize, inter: inter, layers: cfg.numLayers)
+    }
+
+    /// Blits the three resident shared-expert tensors (gate/up/down weights,
+    /// scales, biases) of every layer into one C5-layout blob per layer, the
+    /// Qwen3.6 `stageAllSharedExpertBlobs` pattern: `QwenMoE.expertOffsets`
+    /// gives the intra-blob byte offsets and the two MoE kernels then run the
+    /// shared expert as a one-slot pass.
+    private static func stageSharedExpertBlobs(
+        device: MTLDevice, queue: MTLCommandQueue, model: Model,
+        hidden: Int, inter: Int, layers: Int
+    ) throws -> [MTLBuffer] {
+        let offsets = QwenMoE.expertOffsets(hidden: hidden, inter: inter)
+        var blobs: [MTLBuffer] = []
+        blobs.reserveCapacity(layers)
+        for layer in 0..<layers {
+            blobs.append(try makeWorkBuffer(
+                device: device,
+                elementCount: QwenMoE.expertBlobBytes(hidden: hidden, inter: inter),
+                element: UInt8.self, name: "qwen4SharedBlob\(layer)"))
+        }
+        guard let commandBuffer = queue.makeCommandBuffer(),
+              let blit = commandBuffer.makeBlitCommandEncoder() else {
+            throw Qwen4RunnerError.commandBufferFailed
+        }
+        for (layer, blob) in blobs.enumerated() {
+            let sections: [(view: TensorView,
+                            weight: UInt32, scales: UInt32, biases: UInt32)] = [
+                (try model.qwen4SharedExpertGate(layer: layer),
+                 offsets.gateWOff, offsets.gateSOff, offsets.gateBOff),
+                (try model.qwen4SharedExpertUp(layer: layer),
+                 offsets.upWOff, offsets.upSOff, offsets.upBOff),
+                (try model.qwen4SharedExpertDown(layer: layer),
+                 offsets.downWOff, offsets.downSOff, offsets.downBOff),
+            ]
+            for section in sections {
+                blit.copy(from: section.view.buffer,
+                          sourceOffset: Int(section.view.offset),
+                          to: blob, destinationOffset: Int(section.weight),
+                          size: Int(section.view.length))
+                blit.copy(from: section.view.buffer,
+                          sourceOffset: Int(section.view.scaleOffset),
+                          to: blob, destinationOffset: Int(section.scales),
+                          size: Int(section.view.scaleLength))
+                blit.copy(from: section.view.buffer,
+                          sourceOffset: Int(section.view.biasOffset),
+                          to: blob, destinationOffset: Int(section.biases),
+                          size: Int(section.view.biasLength))
+            }
+        }
+        blit.endEncoding()
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+        return blobs
     }
 
     /// `Qwen4Rope.pairs`: headDim/2 of the precise RoPE (step 6).
@@ -326,11 +511,13 @@ final class Qwen4ForwardRunner: LogitProducer,
             e: embeddedBuffer, H: hBuffer,
             sliceDim: UInt32(hiddenSize), hcCount: hcCount, tokens: 1)
 
-        // Layer 0 (S21 step 3): attention GR + Gated DeltaNet + inject. The
-        // MLP GR, MoE, the remaining layers and the attention path arrive in
-        // steps 4–7; a debug run stops right after this layer so its work
-        // buffers survive for `tappedInternals`.
+        // Layer 0 (S21 steps 3–4): attention GR + Gated DeltaNet + inject,
+        // then the MLP GR + MoE + inject. The remaining layers and the
+        // attention path arrive in steps 5–7; a debug run stops right after
+        // this layer so its work buffers survive for `tappedInternals`.
         try runLinearLayerMixer(commandBuffer: commandBuffer, layer: 0)
+        try await runLayerMoE(commandBuffer: &commandBuffer, layer: 0)
+        recordHiddenTap(.afterLayer(0), in: commandBuffer)
         if debugStopAfterLayer == 0 {
             commandBuffer.commit()
             await commandBuffer.completed()
@@ -568,11 +755,24 @@ final class Qwen4ForwardRunner: LogitProducer,
             y: layerOutputBuffer,
             sliceDim: UInt32(hiddenSize), hcCount: hcCount, tokens: 1)
 
+        // The MLP inject (step 4) updates `H` in place later in the same
+        // `produce`, so the tapped `H_mid` is blit here while `H` still
+        // holds the post-DeltaNet value.
+        if layer == debugInternalsLayer,
+           let blit = commandBuffer.makeBlitCommandEncoder() {
+            blit.copy(from: hBuffer, sourceOffset: 0,
+                      to: hMidSnapshotBuffer, destinationOffset: 0,
+                      size: hWidth * MemoryLayout<Float32>.size)
+            blit.endEncoding()
+        }
+
         // Test-only internals under the C7 golden keys (step 3). `v` is the
         // conv output slice at `2 · qkBytes`; the test applies that offset.
         // `g` is the decay the gates kernel writes: the Qwen4 golden stores
         // `compute_g`, i.e. the decay, not the pre-exponential value, so no
-        // CPU recomputation is needed (unlike Qwen3.6).
+        // CPU recomputation is needed (unlike Qwen3.6). The GR attention
+        // keys keep dedicated buffers (the MLP GR has its own), so the
+        // references stay valid until the test reads them.
         recordInternals(layer: layer, [
             "gr_attn_n": grNormBuffer,
             "gr_attn_d": grDownBuffer,
@@ -591,8 +791,211 @@ final class Qwen4ForwardRunner: LogitProducer,
             "core_out": coreOutBuffer,
             "gated_out": gatedOutBuffer,
             "mixer_out": layerOutputBuffer,
-            "H_mid": hBuffer,
+            "H_mid": hMidSnapshotBuffer,
             "state_heads0to3": cache.deltaStateBuffer,
+        ])
+    }
+
+    // MARK: - MoE block (step 4)
+
+    /// One MoE block (3.5 "Blocco MoE") following the mixer of `layer`, one
+    /// token: the MLP GR produces `x` and `inj_m`, the BF16 router picks the
+    /// top-8 experts, the routed blobs are streamed from the layer file (C5)
+    /// after a readback of the ids, the shared expert runs as a one-slot
+    /// pass over the pre-staged resident blob, and the block output
+    /// `y = routed + sg·shared` injects into `H` (Qwen4 has no residual
+    /// inside the block).
+    ///
+    /// The top-8 ids live on the GPU after the router kernel, so the pass
+    /// commits and waits once to read them back, streams the expert blobs,
+    /// and continues on a fresh command buffer (`inout`), the Qwen3.6
+    /// `runMoELayer` pattern. The Qwen4 golden lists the top-8 in descending
+    /// weight order with ties by ascending expert id — the same order
+    /// `Qwen4Router.encodeTopK` selects in — so no reordering happens here.
+    private func runLayerMoE(commandBuffer: inout MTLCommandBuffer,
+                             layer: Int) async throws {
+        let hidden = hiddenSize
+        let inter = cfg.moeIntermediateSize
+        let slots = cfg.topKExperts
+
+        // MLP GR (3.5): same kernels and shapes as the attention GR, with
+        // the MLP weights and dedicated buffers (golden `gr_mlp_x`,
+        // `gr_mlp_inj`).
+        let mlpNorm = try model.qwen4MLPHCNorm(layer: layer)
+        let mlpDown = try model.qwen4MLPInputMixDown(layer: layer)
+        let mlpUp = try model.qwen4MLPInputMixUp(layer: layer)
+        hc.encodeNorm(
+            commandBuffer: commandBuffer,
+            H: hBuffer,
+            weight: mlpNorm.buffer, weightOffset: Int(mlpNorm.offset),
+            out: mlpNormBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount,
+            tokens: 1, eps: Float(qwen4.rmsNormEps))
+        gemv4.encode(
+            commandBuffer: commandBuffer,
+            weights: mlpDown.buffer, weightsOffset: Int(mlpDown.offset),
+            scales: mlpDown.buffer, scalesOffset: Int(mlpDown.scaleOffset),
+            biases: mlpDown.buffer, biasesOffset: Int(mlpDown.biasOffset),
+            x: mlpNormBuffer, y: mlpDownBuffer,
+            m: UInt32(hcLowRank + hcCount), n: UInt32(hWidth))
+        hc.encodeAct(
+            commandBuffer: commandBuffer,
+            d: mlpDownBuffer, a: mlpActBuffer,
+            inj: mlpInjectBuffer,
+            dLen: UInt32(hcLowRank + hcCount), lowRank: UInt32(hcLowRank),
+            hcCount: hcCount, tokens: 1, mixer: false)
+        gemv4.encode(
+            commandBuffer: commandBuffer,
+            weights: mlpUp.buffer, weightsOffset: Int(mlpUp.offset),
+            scales: mlpUp.buffer, scalesOffset: Int(mlpUp.scaleOffset),
+            biases: mlpUp.buffer, biasesOffset: Int(mlpUp.biasOffset),
+            x: mlpActBuffer, y: mlpUpBuffer,
+            m: UInt32(hWidth), n: UInt32(hcLowRank))
+        hc.encodeMix(
+            commandBuffer: commandBuffer,
+            g: mlpUpBuffer, n: mlpNormBuffer, x: mlpOutputBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount, tokens: 1)
+
+        // Router: BF16 GEMV with FP32 accumulation (never quantized, C5),
+        // then the FP32 top-8 with renormalized softmax weights.
+        let router = try model.qwen4Router(layer: layer)
+        router4.encodeGemvBf16F32(
+            commandBuffer: commandBuffer,
+            w: router.buffer, wOffset: Int(router.offset),
+            x: mlpOutputBuffer, y: routerLogitsBuffer,
+            m: cfg.numExperts, n: hidden, tokens: 1)
+        router4.encodeTopK(
+            commandBuffer: commandBuffer,
+            logits: routerLogitsBuffer,
+            indices: routerTopIdsBuffer,
+            weights: routerTopWeightsBuffer,
+            experts: cfg.numExperts, topK: slots)
+
+        // The routed experts are read from the layer file (C5), so the ids
+        // must be on the CPU first: commit, read them back, stream the
+        // blobs, and continue on a fresh command buffer.
+        commandBuffer.commit()
+        await commandBuffer.completed()
+        let idsRaw = UnsafeMutableRawBufferPointer(
+            start: routerTopIdsBuffer.contents(),
+            count: slots * MemoryLayout<UInt32>.size)
+        let experts = (0..<slots).map {
+            Int(idsRaw.load(fromByteOffset: $0 * MemoryLayout<UInt32>.size,
+                            as: UInt32.self))
+        }
+        let blobs = try await model.fetchRoutedExperts(layer: layer,
+                                                       experts: experts)
+        guard let routedArgBuffer = moe.makeBlobsArgumentBuffer(
+            blobs: blobs.map(\.buffer), slots: slots)
+        else {
+            throw Qwen4RunnerError.argumentBufferFailed(name: "routedBlobs")
+        }
+        commandBuffer = try makeCommandBuffer()
+
+        // C5 intra-blob offsets (routed and shared experts share the
+        // layout); the routed slot buffers start at the blob beginning.
+        let offsets = QwenMoE.expertOffsets(hidden: hidden, inter: inter)
+
+        // Routed: silu(gate·x) ⊙ (up·x) per slot, then the down projection.
+        moe.encodeGateUpSilu(
+            commandBuffer: commandBuffer,
+            blobsArgBuffer: routedArgBuffer, blobs: blobs.map(\.buffer),
+            offsets: offsets,
+            x: mlpOutputBuffer, acts: expertActsBuffer,
+            hidden: hidden, inter: inter, slots: slots)
+        moe.encodeDown(
+            commandBuffer: commandBuffer,
+            blobsArgBuffer: routedArgBuffer, blobs: blobs.map(\.buffer),
+            offsets: offsets,
+            acts: expertActsBuffer, routedOut: routedOutBuffer,
+            hidden: hidden, inter: inter, slots: slots)
+
+        // Shared expert: the same two kernels as a one-slot pass over the
+        // resident tensors pre-staged at init (`sharedBlobBuffers`).
+        let sharedBlob = sharedBlobBuffers[layer]
+        guard let sharedArgBuffer = moe.makeBlobsArgumentBuffer(
+            blobs: [sharedBlob], slots: 1)
+        else {
+            throw Qwen4RunnerError.argumentBufferFailed(name: "sharedBlob")
+        }
+        moe.encodeGateUpSilu(
+            commandBuffer: commandBuffer,
+            blobsArgBuffer: sharedArgBuffer, blobs: [sharedBlob],
+            offsets: offsets,
+            x: mlpOutputBuffer, acts: sharedActsBuffer,
+            hidden: hidden, inter: inter, slots: 1)
+        moe.encodeDown(
+            commandBuffer: commandBuffer,
+            blobsArgBuffer: sharedArgBuffer, blobs: [sharedBlob],
+            offsets: offsets,
+            acts: sharedActsBuffer, routedOut: sharedOutBuffer,
+            hidden: hidden, inter: inter, slots: 1)
+
+        // sg = sigmoid(W_sg · x): 4-bit GEMV (1×hidden) and the elementwise
+        // sigmoid, in place on the FP16 scalar (the Qwen3.6 sigmoid kernel).
+        let gateScalar = try model.qwen4SharedExpertGateScalar(layer: layer)
+        gemv4.encode(
+            commandBuffer: commandBuffer,
+            weights: gateScalar.buffer, weightsOffset: Int(gateScalar.offset),
+            scales: gateScalar.buffer, scalesOffset: Int(gateScalar.scaleOffset),
+            biases: gateScalar.buffer, biasesOffset: Int(gateScalar.biasOffset),
+            x: mlpOutputBuffer, y: sharedGateBuffer,
+            m: 1, n: UInt32(hidden))
+        qwenRouter.encodeSigmoid(
+            commandBuffer: commandBuffer,
+            x: sharedGateBuffer, out: sharedGateBuffer, count: 1)
+
+        // Test-only: the routed contribution alone (the golden
+        // `routed_out`): the residual kernel with zero residual and shared
+        // inputs reduces to the weighted sum Σ w·down.
+        if layer == debugInternalsLayer {
+            moe.encodeResidual(
+                commandBuffer: commandBuffer,
+                residual: zeroHiddenBuffer,
+                routedOut: routedOutBuffer,
+                sharedOut: zeroHiddenBuffer,
+                routingW: routerTopWeightsBuffer,
+                sg: zeroScalarBuffer,
+                y: routedSumBuffer,
+                hidden: hidden, slots: slots)
+        }
+
+        // y = Σ w·routed + sg·shared (3.5); Qwen4 has no residual inside
+        // the block, so the residual input is zero and the golden `moe_out`
+        // is `y` itself.
+        moe.encodeResidual(
+            commandBuffer: commandBuffer,
+            residual: zeroHiddenBuffer,
+            routedOut: routedOutBuffer,
+            sharedOut: sharedOutBuffer,
+            routingW: routerTopWeightsBuffer,
+            sg: sharedGateBuffer,
+            y: moeOutBuffer,
+            hidden: hidden, slots: slots)
+
+        // Hyper-connection inject: H += inj_m ⊙ y (3.5), in place.
+        hc.encodeInject(
+            commandBuffer: commandBuffer,
+            H: hBuffer,
+            inj: mlpInjectBuffer,
+            y: moeOutBuffer,
+            sliceDim: UInt32(hiddenSize), hcCount: hcCount, tokens: 1)
+
+        // Test-only MoE internals of the tapped layer (C7 golden keys).
+        // `routed_out` is the weighted sum, not the per-slot projections;
+        // `shared_out` is the pre-gate shared projection: the golden row
+        // carries the sg factor (a positive scalar, so the cosine is
+        // unaffected, like Qwen3.6); `H_out` is `hBuffer` after the inject.
+        recordInternals(layer: layer, [
+            "gr_mlp_x": mlpOutputBuffer,
+            "gr_mlp_inj": mlpInjectBuffer,
+            "router_logits": routerLogitsBuffer,
+            "router_top_ids": routerTopIdsBuffer,
+            "router_top_weights": routerTopWeightsBuffer,
+            "routed_out": routedSumBuffer,
+            "shared_out": sharedOutBuffer,
+            "moe_out": moeOutBuffer,
+            "H_out": hBuffer,
         ])
     }
 
@@ -693,6 +1096,7 @@ final class Qwen4ForwardRunner: LogitProducer,
 enum Qwen4RunnerError: Error, CustomStringConvertible {
     case bufferAllocationFailed(name: String, bytes: Int)
     case commandBufferFailed
+    case argumentBufferFailed(name: String)
 
     var description: String {
         switch self {
@@ -700,6 +1104,8 @@ enum Qwen4RunnerError: Error, CustomStringConvertible {
             return "Qwen4 runner work buffer \(name) allocation failed (\(bytes) B)"
         case .commandBufferFailed:
             return "Qwen4 runner command buffer creation failed"
+        case .argumentBufferFailed(let name):
+            return "Qwen4 runner \(name) argument buffer allocation failed"
         }
     }
 }
