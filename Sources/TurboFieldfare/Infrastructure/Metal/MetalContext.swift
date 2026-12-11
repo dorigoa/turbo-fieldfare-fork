@@ -166,6 +166,9 @@ public final class MetalContext: @unchecked Sendable {
         // S17: the QSA indexer; calls the qwen4_rope_cossin helper, so it
         // must stay after qwen4_rope.
         "qwen4_indexer",
+        // S18: the sparse attention; self-contained, and it reuses the
+        // qwen_attention_combine pipeline by name from the Qwen module.
+        "qwen4_attention",
     ]
 
     /// Bundle locations for runtime shader modules.
@@ -199,6 +202,7 @@ public final class MetalContext: @unchecked Sendable {
         "qwen4_rope": "Metal/Qwen4",
         "qwen4_ple": "Metal/Qwen4",
         "qwen4_indexer": "Metal/Qwen4",
+        "qwen4_attention": "Metal/Qwen4",
     ]
 
     private static func shaderURL(module: String) -> URL? {
