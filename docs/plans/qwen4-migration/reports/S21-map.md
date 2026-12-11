@@ -1,0 +1,65 @@
+# Mappa S21 — runner decode token per token
+
+Firme senza argomenti di default (`xOffset: Int = 0` ecc.): buffer = `MTLBuffer` + offset in byte. T = token (1 = decode). FP16 salvo dove indicato. GEMV4 = `DequantInt4GEMV.encode`.
+
+## Protocolli e costruzione runner
+
+- `LogitProducer` (`Runtime/Generation/LogitProducer.swift:7`): `reset()`; `produce(token: Int32, position: Int, into logits: MTLBuffer) async throws` (logit FP16 [248320] nel buffer del chiamante). `ContinuableLogitProducer` :14: `continuationPosition: Int`; `prepareForContinuation(expectedPosition: Int) throws`. `ContextWindowReporting` :19 (internal): `maxContext: Int`.
+- Modello Qwen3.6: `Runtime/Inference/Qwen/QwenHybridForwardRunner.swift:27-29` (conformità, `@unchecked Sendable`); `init(model: Model, context: MetalContext, maxContext: Int) throws` :199; `produce` :318 (guard: `position` ≥ 0, < maxContext, == `cache.position`; `logits.length >= vocab·2`); `reset` :304; `makeCommandBuffer` :963. Factory: `LanguageModelRunnerFactory.swift:36`.
+
+## Wrapper Qwen4 (`Kernels/Qwen4/`, tutti `init(context: MetalContext) throws`)
+
+- `Qwen4HyperConnection` :23 — `encodeTile` :48: e [T][2048] → H [T][8192] FP32 replicato. `encodeNorm` :70: H FP32 + peso BF16 [8192] → n [T][8192] FP16 (RMSNormG). `encodeAct` :98: d [T][260] → a [T][256] + inj [T][4] FP32 (`mixer: true` = solo a, costante 250). `encodeMix` :130: g grezzo [T][8192] + n → x [T][2048]. `encodeInject` :154: H += inj ⊙ y in place (y [T][2048]).
+- `Qwen4Norms` :15 — `encodeGatedPerHead` :26: o, z, peso BF16 plain, out; [rows][numHeads·headDim] FP16; sigmoide.
+- `Qwen4Router` :17 — `encodeGemvBf16F32` :34: w BF16 [m][n] · x [T][n] → y FP32 [T][m]. `encodeTopK` :66: logit FP32 [rows][256] → indici UInt32 + pesi Float (prob. discendente, pari per idx crescente); experts 256, topK 8.
+- `Qwen4Rope` :18 (`pairs = 32`) — `encodePrecise` :35: x FP16 [rows][numHeads·headDim] in place (prime 64 dim), positions UInt32, invFreq FP32 [32]. Tabella invFreq: `1/powf(1e7, Float(2i)/64)`; il riferimento `Qwen4RopeRef.invFreq()` è in TurboFieldfareValidation (non usabile dal runtime): costruire la tabella uguale nel runner.
+- `Qwen4PLE` :25 — `encodeRmsnormF16` :42: x FP16 → RMSNormG FP16 (`sliceDim: 2048`, `hcCount: 4`). `encodeQueryNorm` :74: alias di `hyper.encodeNorm` (H FP32 → FP16). `encodeGate` :95: k, q [T][8192], v [T][2048] → s FP32 [T][4] + G [T][8192]. `encodeConvAdd` :132: N, G [T][8192] FP16, w BF16 [8192·4] channel-major, H FP32 in place += G + silu(C), C FP32 out, state FP32 [9·8192] in place.
+- `Qwen4Indexer` :23 (heads 4, headDim 128, ratio 4, topK 512, `candidateStride` 512 :95) — `encodePrepare` :60: u [T][640] → qIdx FP32 [T][4][128] + queue FP32 [4][128] in place + blockKeys FP16 [maxBlocks][128] (indice assoluto n); q/kWeight FP32 [128]. `encodeSelect` :113: → candScore/candId/candCount (`queries`, `numSlices`, `blocksPerSlice`). `encodeMerge` :152: → blockIds Int32 [T][512] + dense UInt32 [T].
+- `Qwen4Attention` :25 (16 q head, 2 KV, headDim 256, scale 1/16, maxPositions 2051) — `encodeSparseAttention` :103: q [T][16][256], kvK/kvV slice di cache per layer ([position][2][256] FP16, `posStride`/`headStride`), positions, dense, blockIds → out come q; decode `queryTokens: 1` con split su `positionBudget`.
+
+## Riutilizzo Qwen3.6 (`Kernels/Qwen/`, `Kernels/Quant/`)
+
+- `QwenNorms` :20 — `WeightMode` :23 `.plain` = x̂·w (Qwen4 `normWeightsShifted: true`, come 3.6). `encodeRow` :48 (`d` UInt32, `rows`); `encodePerHead` :74 (`headDim`, `numHeads`); `encodeL2PerHead` :135 (norm q/k per testa, `xRowStride` opzionale).
+- `QwenDeltaNetPrep` :20 — `encodeConvSilu` :38: qkv [T][8192], convWeight, stateIn/stateOut FP32, y, `channels: 8192`. `encodeGates` :70: a, b [T][32], aLog, dtBias → betaOut, decayOut, `heads: 32`. `encodeScale` :104: x·scale, n.
+- `QwenDeltaNetScan` :22 — `encodeScan` :45: q, k, v, beta, decay, state in place, o (`valueHeads: 32, keyHeads: 16, keyDim: 128, valueDim: 128, vRowStride`); `encodeAdd` :96.
+- `QwenAttention` :33 — `encodeSplitQG` :112: qg [rows][heads·2·headDim] → q, gate. `encodeKVWrite` :180: k, v → kvK/kvV (`kvStart`, `posStride`, `headStride`). `encodeGate` :367: attn·sigmoid(gate), elementwise `count`.
+- `QwenMoE` :26 — `expertOffsets(hidden:inter:)` :66; `expertBlobBytes` :88 (1769472 per 2048/512); `makeBlobsArgumentBuffer(blobs:slots:)` :97; `encodeGateUpSilu` :114 (x → acts [slots·inter]); `encodeDown` :148 (routedOut [slots·hidden], non pesato); `encodeResidual` :183: y = residual + Σ_k routingW[k]·routedOut[k] + sg·sharedOut (`qwen_moe.metal:166`) — Qwen4 non ha residual: passare un buffer zero; `encodePrefill` :218 (multitoken).
+- `QwenRouter.encodeSigmoid` :67 (FP16 elementwise; gate condiviso `count: 1`). `QwenRouter.encodeTopK` :38 legge FP16: NON usare per Qwen4 (logit FP32 → `Qwen4Router.encodeTopK`).
+- `DequantInt4GEMV` (`Kernels/Quant/DequantInt4GEMV.swift:5`) — `encode` :44: weights/scales/biases (stesso buffer + offset), x [n], y [m], `m`/`n` UInt32; precondizioni `n % 64 == 0`, `weightsOffset % 2 == 0`. `realDecodeShapes` :13-19 sono solo Qwen3.6: le forme Qwen4 passano dal pipeline generico (valido comunque). `EmbedLookupInt4` :12 — `encode` :22: `tokenId`, `d`, `outScale: 1.0` (riga grezza, 3.5).
+
+## Model, cache, n-gram
+
+- `Runtime/Inference/Qwen4/Model+Qwen4.swift` — accessor → `TensorView` (buffer, offset, scaleOffset, biasOffset, shape, dtype; `Infrastructure/ModelIO/ModelTypes.swift:258`): `qwen4BlockConfig` :18; `qwen4Embedding` :27; `qwen4LMHead` :30; `qwen4MixerHCNorm` :35; `qwen4MixerInputMixDown/Up` :38/:41; `qwen4AttnHCNorm` :47; `qwen4MLPHCNorm` :50; `qwen4AttnInputMixDown/Up` :53/:56; `qwen4MLPInputMixDown/Up` :59/:62; `qwen4InProjQKV/Z/A/B` :68/:71/:74/:77; `qwen4LinearConv1D` :80; `qwen4ALog` :83; `qwen4DtBias` :86; `qwen4DeltaNetNorm` :89; `qwen4OutProj` :92; `qwen4QProj` :98; `qwen4KProj` :101; `qwen4VProj` :104; `qwen4OProj` :107; `qwen4QNorm` :110; `qwen4KNorm` :113; `qwen4IndexerIndexQKProj` :117; `qwen4IndexerQLayerNorm` :120; `qwen4IndexerKLayerNorm` :123; `qwen4Router(layer:)` :131; `qwen4SharedExpertGate` :134; `qwen4SharedExpertUp` :137; `qwen4SharedExpertDown` :140; `qwen4SharedExpertGateScalar` :145; `qwen4PLEKeyProj` :151; `qwen4PLEValueProj` :154; `qwen4PLENormKey/Query/Conv` :157/:160/:163; `qwen4PLEConv1D` :166; `openQwen4NgramStore()` :176.
+- `Qwen4Cache` (`Runtime/KVCache/Qwen4/Qwen4Cache.swift`) — `init(device:config:qwen4:maxContext:)` :254; `position` :119, `statePosition`; `kBuffers`/`vBuffers` :103/:105 ([position][2][256] FP16 per slot attention); `blockKeyBuffers` :107 ([block][128] FP16); `deltaStateBuffer` :109; `convStateBuffer` :111; `pleConvStateBuffer` :113 (FP32 [9][8192]); `rawKeyQueueBuffer` :116 (FP32 [4][128] per slot); `ngramRows(for:)` :137 (sola lettura); `advanceNgramHistory(with:)` :143; `advance(by:)` :510; `reset()` :545; `truncate(to:)` :525; `kvByteOffset(layer:position:)` :473; `blockKeyByteOffset` :481; `deltaStateByteOffset` :488; `convStateByteOffset` :494; `rawKeyQueueByteOffset` :500; `attentionLayers/linearLayers/attentionSlot/linearSlot` :49-:55.
+- `Qwen4NgramStore` (`Infrastructure/Streaming/Qwen4/Qwen4NgramStore.swift`) — `init(ngramDirectory:config:)` :154; `fetch(rows: [[UInt64]], into:)` :276 (T token × 16 teste → e FP16 [T][2048]; pread paralleli, dequant, `ioCounters` :235); `readRecord(head:row:)` :253.
+
+## Expert instradati e commit (QwenHybridForwardRunner)
+
+- `runMoELayer` :789: router GEMV → `encodeTopK` → **`commit()` :831 + `await completed`**; ids UInt32 [8] letti da `contents()`; poi `model.fetchRoutedExperts(layer:experts:)` (`ModelExpertIO.swift:159`, async, streamer pread) → [TensorView] blob.
+- Nuovo command buffer dopo la readback (:863). Expert condiviso: un blob per layer staged all'init (:279-281, ~71 MB residenti), passata a `slots: 1` sugli stessi due kernel (:883-900). Finale: GEMV lm_head (`m: vocab, n: hidden`) → commit + completed + `cache.advance(by: 1)` (:383-393). Tap debug 3.6: `debugHiddenTap`/`debugStopAfterLayer` :159/:169, `recordHiddenTap` :980, `finishHiddenTapRow` :1013 — modello per i tap Qwen4 (solo test).
+
+## Ordine delle operazioni per layer (3.5) con wrapper e forme
+
+- **Embedding**: GEMV4 embed (`outScale: 1`) → e; `encodeTile` → H.
+- **GR** (attn/mlp/mixer): `encodeNorm(H, hc_norm)` → n; GEMV4 (m: 260, n: 8192) W_down·n → d; `encodeAct(mixer: false)` → a, inj; GEMV4 (m: 8192, n: 256) W_up·a → g; `encodeMix(g, n)` → x; dopo y: `encodeInject(H, inj, y)`. Mixer: W_down m: 256, `encodeAct(mixer: true)`.
+- **DeltaNet (layer lineari)**: GEMV4 in_proj_qkv (m: 8192, n: 2048), in_proj_z (m: 4096), in_proj_a/b (m: 32); `encodeConvSilu(channels: 8192)`; q/k `encodeL2PerHead(headDim: 128, numHeads: 16)` + `encodeScale(q, 1/sqrt(128))`; `encodeGates(heads: 32)` → beta, decay; `encodeScan(valueHeads: 32, keyHeads: 16, keyDim: 128, valueDim: 128)` → o [32][128]; `Qwen4Norms.encodeGatedPerHead(o, z, linear_attn.norm, headDim: 128, numHeads: 32)`; GEMV4 out_proj (m: 2048, n: 4096) → y.
+- **Attention**: GEMV4 q_proj (m: 8192 = 16·512) → qg; `encodeSplitQG(queryHeads: 16, headDim: 256)` → q, gate; q `encodePerHead(headDim: 256, numHeads: 16)`; k/v GEMV4 (m: 512, n: 2048) + `encodePerHead(numHeads: 2)`; `encodePrecise` su q (numHeads: 16) e k (numHeads: 2) a posizione p; `encodeKVWrite(kvStart: p, posStride: 512, headStride: 256)`; indexer: GEMV4 index_qk_proj (m: 640, n: 2048) → u; `encodePrepare`/`encodeSelect`/`encodeMerge` → blockIds, dense; `encodeSparseAttention`; `QwenAttention.encodeGate(attn, gate, count: 4096)`; GEMV4 o_proj (m: 2048, n: 4096) → y; `encodeInject`.
+- **PLE (layer 1)** — righe n-gram lette PRIMA di codificare il layer: `cache.ngramRows(for: token)` → `store.fetch(rows:into:)` → e [T][2048]; GEMV4 key_proj (m: 8192, n: 2048) → kraw; `encodeRmsnormF16(kraw, norm_key)` → k; GEMV4 value_proj (m: 2048, n: 2048) → v; `encodeQueryNorm(H, norm_query)` → q; `encodeGate(k, q, v)` → s, G; `encodeRmsnormF16(G, norm_conv)` → N; `encodeConvAdd(N, G, ple.conv1d, H, C, state)`.
+- **MoE**: x dal GR_mlp; `encodeGemvBf16F32(w: router BF16 [256][2048], x)` → logit FP32; `encodeTopK(experts: 256, topK: 8)`; commit/readback/fetch blob; `encodeGateUpSilu(hidden: 2048, inter: 512, slots: 8)` → acts; `encodeDown` → routedOut [8][2048]; condiviso: stessi kernel `slots: 1` su sharedBlob → sharedOut; sg: GEMV4 (m: 1, n: 2048) shared_expert_gate + `encodeSigmoid(count: 1)`; `encodeResidual(residual: zero, routedOut, sharedOut, routingW, sg, y)`.
+- **Testa**: GR mixer → x; GEMV4 lm_head (m: 248320, n: 2048) → logit FP16 (nessuna norma finale, nessun softcap).
+
+## Golden (`Tests/Qwen4Fixtures/model/`; array `{"shape", "f32b64"|"f16b64"}`)
+
+- `hidden_p0.json`: `embedding` [5,2048]; `mixer` [5,2048]; `layer0`, `layer1`, `layer3`, `layer39` [5,8192] (primi 5 token di p0).
+- `layer0_internals.json` (T=5; forme [5,·] salvo altra indicazione): `H_in` 8192; `gr_attn_n` 8192; `gr_attn_d` 260; `gr_attn_x` 2048; `gr_attn_inj` 4; `qkv_raw` 8192; `z` 4096; `a` 32; `b` 32; `conv_out` 8192; `q` [5,16,128]; `k` [5,16,128]; `v` [5,32,128]; `beta` 32; `g` 32; `core_out` [5,32,128]; `gated_out` [5,32,128]; `mixer_out` 2048; `H_mid` 8192; `gr_mlp_x` 2048; `gr_mlp_inj` 4; `router_logits` 256; `router_top_ids` [5][8] (interi); `router_top_weights` 8; `routed_out` 2048; `shared_out` 2048; `moe_out` 2048; `H_out` 8192; `state_heads0to3` [4,128,128].
+- `layer1_ple.json`: `H_in`; `rows` [5][16] (interi); `ngram_records_hex` [5][16] (esadecimali); `e` 2048; `k` 8192; `v` 2048; `q` 8192; `s` 4; `G` 8192; `N` 8192; `C` 8192; `ple_out` 8192; `H_after_ple` 8192.
+- `layer3_internals.json`: `gr_attn_x` 2048; `q` [5,16,256]; `gate` [5,16,256]; `k` [5,2,256]; `v` [5,2,256]; `q_rope` [5,16,256]; `k_rope` [5,2,256]; `idx_q` [5,4,128]; `idx_kraw` [5,128]; `idx_block_keys` [1,128]; `attn_out` [5,16,256]; `gated` [5,4096]; `mixer_out` 2048; `H_out` 8192.
+- `logits_topk.json`: per prompt `positions` [T]; `top_ids` [T]; `top_logits` [T,20] f32 (T: p0 5, p1 15, p2 10, p3 5, p4 39, p5 27, p6 59).
+- `logits_last.json`: `p0`, `p1`, `p6` f16 [248320]. `greedy.json`: per prompt `tokens` (p4: 3 token, stop `im_end`, `stop_index` 3; gli altri 32); `prompt_len`.
+- `qsa_p6.json`: `positions` [8] interi (> 2048); per `layer3`/`layer39`: `blocks` [8][512] interi; `scores_sel` [8,512] f32; `score_512th` [8] f32; `H_out` [8,8192] f32. `prompts.json`: 7 × `{name, kind, ids, text}`.
+
+## Note per il passo 2
+
+- `Qwen4ForwardRunner` in file nuovi sotto `Runtime/Inference/Qwen4/`; `RealForwardRunner` non si tocca (`.qwen4Affine4` non supportato, S20).
+- Scheletro: `EmbedLookupInt4` → `encodeTile` → GR mixer (`encodeNorm`, GEMV4 m: 256, `encodeAct(mixer: true)`, GEMV4 m: 8192, `encodeMix`) → GEMV4 lm_head; prefill v1 = un token per `produce`.
+- invFreq FP32 [32] nel runner: `1/powf(1e7, Float(2i)/64)`, i in 0..<32. Tap di debug solo test come il modello 3.6 (:159-:169, :980-:1030).
