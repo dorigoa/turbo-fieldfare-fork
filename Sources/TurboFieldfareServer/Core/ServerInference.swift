@@ -875,7 +875,8 @@ public actor ServerModelSession: ServerInferenceBackend {
     /// The continuation bridges the prompt cache matches with (S23). Gemma's
     /// tokenizer is its own bridge, as it always was; Qwen's gets an adapter
     /// pinning the incoming request's thinking frame, so a resumed
-    /// continuation opens the generation prompt the caller asked for.
+    /// continuation opens the generation prompt the caller asked for. Qwen4's
+    /// (S26) pins the native effort and `preserve_thinking` the same way.
     private func promptCacheBridge(
         for request: ValidatedChatRequest
     ) throws -> any ServerPromptContinuationBridge {
@@ -883,6 +884,15 @@ public actor ServerModelSession: ServerInferenceBackend {
             return QwenPromptCacheBridge(
                 tokenizer: try qwenChatTokenizer,
                 enableThinking: request.enableThinking)
+        }
+        if family == .qwen4Moe {
+            // The validator always resolves Qwen4's native effort (S26 step
+            // 3); the fallback mirrors `Qwen4ChatOptions.resolvedEffort()`'s
+            // own default and cannot be reached from a validated request.
+            return Qwen4PromptCacheBridge(
+                tokenizer: try qwen4ChatTokenizer,
+                reasoningEffort: request.qwen4ReasoningEffort ?? .high,
+                preserveThinking: request.preserveThinking)
         }
         return try gemmaTokenizer
     }

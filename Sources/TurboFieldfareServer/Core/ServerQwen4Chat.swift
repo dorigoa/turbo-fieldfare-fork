@@ -18,23 +18,27 @@ enum ServerQwen4Chat {
     /// `tool_call_id` that associates a tool result; the role sets are
     /// identical across the two types.
     static func messages(_ messages: [GFTokenizer.Message]) throws -> [Qwen4ChatMessage] {
-        try messages.map { message in
-            guard let role = Qwen4ChatMessage.Role(rawValue: message.role.rawValue) else {
-                throw ServerRequestError.invalid(
-                    message: "unknown message role: \(message.role.rawValue)",
-                    param: "messages", code: "invalid_value")
-            }
-            return Qwen4ChatMessage(
-                role: role,
-                content: message.content.map { .text($0) } ?? .none,
-                toolCalls: try message.toolCalls.map { call in
-                    Qwen4ToolCall(
-                        id: call.id,
-                        name: call.name,
-                        arguments: .json(try call.arguments.encoded()))
-                },
-                toolCallID: message.toolCallID)
+        try messages.map(message)
+    }
+
+    /// One message in the Qwen4 chat shape (the prompt cache's bridge
+    /// converts its cached assistant turn one message at a time).
+    static func message(_ message: GFTokenizer.Message) throws -> Qwen4ChatMessage {
+        guard let role = Qwen4ChatMessage.Role(rawValue: message.role.rawValue) else {
+            throw ServerRequestError.invalid(
+                message: "unknown message role: \(message.role.rawValue)",
+                param: "messages", code: "invalid_value")
         }
+        return Qwen4ChatMessage(
+            role: role,
+            content: message.content.map { .text($0) } ?? .none,
+            toolCalls: try message.toolCalls.map { call in
+                Qwen4ToolCall(
+                    id: call.id,
+                    name: call.name,
+                    arguments: .json(try call.arguments.encoded()))
+            },
+            toolCallID: message.toolCallID)
     }
 
     /// The token ID that routes a stream tail through the Qwen4 decoder
