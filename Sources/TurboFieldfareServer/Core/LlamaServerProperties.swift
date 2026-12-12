@@ -8,14 +8,24 @@ import TurboFieldfare
 /// names none, read from here so the two cannot drift apart.
 public struct ServerSamplingSettings: Equatable, Sendable {
     /// D10/U4: the sampling defaults are the family's reference generation.
-    /// Gemma's long-standing 0.2/64/0.95 is untouched; Qwen answers with the
-    /// checkpoint's 1.0/20/0.95, the same figures the CLI uses (S22).
+    /// Gemma's long-standing 0.2/64/0.95 is untouched; Qwen3.6 answers with
+    /// the checkpoint's 1.0/20/0.95, the same figures the CLI uses (S22).
+    /// Qwen4 (D14, S26) varies them with the reasoning effort: these are the
+    /// with-reasoning figures `/props` reports at idle; the validator
+    /// applies the effort-aware defaults (`FamilySampling`, 0.7/20/0.80 at
+    /// `off`) to the requests that name none.
     static func defaultTemperature(for family: ModelFamily) -> Float {
-        family == .qwen35Moe ? 1.0 : 0.2
+        if family == .qwen4Moe {
+            return FamilySampling.defaults(forFamily: .qwen4Moe)?.temperature ?? 1.0
+        }
+        return family == .qwen35Moe ? 1.0 : 0.2
     }
 
     static func defaultTopK(for family: ModelFamily) -> Int {
-        family == .qwen35Moe ? 20 : 64
+        if family == .qwen4Moe {
+            return FamilySampling.defaults(forFamily: .qwen4Moe)?.topK ?? 20
+        }
+        return family == .qwen35Moe ? 20 : 64
     }
 
     static let defaultTopP: Float = 0.95

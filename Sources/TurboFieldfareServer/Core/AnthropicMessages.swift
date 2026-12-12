@@ -137,10 +137,14 @@ enum AnthropicMessages {
             }
         }
 
-        // Only Qwen3.6 has a thinking phase; Gemma runs with it off, and its
-        // chat request refuses both fields. The budget maps onto the three
-        // depths the server enforces, and anything larger reasons unbounded.
-        if family == .qwen35Moe, let thinking = request["thinking"], thinking != .null {
+        // Only the Qwen families have a thinking phase; Gemma runs with it
+        // off, and its chat request refuses both fields. Qwen3.6's budget
+        // maps onto the three depths the server enforces, and anything
+        // larger reasons unbounded. Qwen4 (D11, S26) maps the budget onto
+        // the native effort instead: 0 or disabled is `off`, below 2048 is
+        // `low`, below 16384 is `high`, anything larger `xhigh`; no budget
+        // leaves the default `high`.
+        if family.hasQwenChatFormat, let thinking = request["thinking"], thinking != .null {
             guard case .string(let type)? = thinking.objectValue?["type"] else {
                 throw invalid(#""thinking" must be an object with a "type""#, "thinking")
             }
@@ -148,10 +152,30 @@ enum AnthropicMessages {
             case "disabled":
                 chat["chat_template_kwargs"] = .object(["enable_thinking": .bool(false)])
             case "enabled", "adaptive":
-                chat["chat_template_kwargs"] = .object(["enable_thinking": .bool(true)])
-                if let budget = thinking.objectValue?["budget_tokens"].flatMap(integer),
-                   let depth = ReasoningDepth.allCases.first(where: { budget <= $0.budgetTokens }) {
-                    chat["reasoning_effort"] = .string(depth.rawValue)
+                if family == .qwen4Moe {
+                    let budget = thinking.objectValue?["budget_tokens"].flatMap(integer)
+                    let effort: Qwen4ReasoningEffort? = budget.map { value in
+                        switch value {
+                        case ...0: .off
+                        case ..<2048: .low
+                        case ..<16_384: .high
+                        default: .xhigh
+                        }
+                    }
+                    if effort == .off {
+                        chat["chat_template_kwargs"] = .object(["enable_thinking": .bool(false)])
+                    } else {
+                        chat["chat_template_kwargs"] = .object(["enable_thinking": .bool(true)])
+                        if let effort {
+                            chat["reasoning_effort"] = .string(effort.rawValue)
+                        }
+                    }
+                } else {
+                    chat["chat_template_kwargs"] = .object(["enable_thinking": .bool(true)])
+                    if let budget = thinking.objectValue?["budget_tokens"].flatMap(integer),
+                       let depth = ReasoningDepth.allCases.first(where: { budget <= $0.budgetTokens }) {
+                        chat["reasoning_effort"] = .string(depth.rawValue)
+                    }
                 }
             default:
                 throw invalid("thinking type \"\(type)\" is not supported", "thinking")
