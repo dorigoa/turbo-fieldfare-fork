@@ -440,4 +440,171 @@ import TurboFieldfare
             _ = try qwenGenerationConfig(args: arguments, maxNewTokens: 8)
         }
     }
+
+    // MARK: - S25 step 5: Qwen4 arguments and errors
+
+    /// D12 on Qwen4: an image is refused before any tokenizer or GPU work,
+    /// fail-closed, with the message and exit code the Qwen3.6 branch uses.
+    /// The manifest-only directory proves the refusal needs no model: it
+    /// happens on the first line of the Qwen4 branch.
+    @Test func qwen4ImagePromptIsRefusedBeforeAnyModelWork() async throws {
+        let directory = try Self.writeQwen4ManifestDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cli-qwen4-img-out-\(UUID().uuidString)")
+        let errURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cli-qwen4-img-err-\(UUID().uuidString)")
+        try Data().write(to: outURL)
+        try Data().write(to: errURL)
+        let stdout = try FileHandle(forWritingTo: outURL)
+        let stderr = try FileHandle(forWritingTo: errURL)
+        defer { try? stdout.close(); try? stderr.close() }
+        let args = Args(model: directory.path,
+                        chatPrompt: "what is in this image?",
+                        images: ["/nonexistent/missing.png"],
+                        maxNew: 8)
+        let result = await run(args: args, stdout: stdout, stderr: stderr)
+        #expect(result.exitCode == 2)
+        #expect(try Self.capture(outURL).isEmpty)
+        #expect(try Self.capture(errURL)
+            == "error: image input is not available for this model\n")
+    }
+
+    /// `--messages-file` reaches the image path with `args.images` empty, so
+    /// the Qwen4 refusal must ask the parsed input too: an `image_file` part
+    /// is refused with the same message and code.
+    @Test func qwen4MessagesFileImageIsRefusedToo() async throws {
+        let directory = try Self.writeQwen4ManifestDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let messagesURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cli-qwen4-messages-\(UUID().uuidString).json")
+        let messages: [[String: Any]] = [[
+            "role": "user",
+            "content": [
+                ["type": "text", "text": "what is in this image?"],
+                ["type": "image_file", "path": "/nonexistent/missing.png"],
+            ],
+        ]]
+        let data = try JSONSerialization.data(withJSONObject: messages)
+        try data.write(to: messagesURL)
+        defer { try? FileManager.default.removeItem(at: messagesURL) }
+        let outURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cli-qwen4-msg-out-\(UUID().uuidString)")
+        let errURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cli-qwen4-msg-err-\(UUID().uuidString)")
+        try Data().write(to: outURL)
+        try Data().write(to: errURL)
+        let stdout = try FileHandle(forWritingTo: outURL)
+        let stderr = try FileHandle(forWritingTo: errURL)
+        defer { try? stdout.close(); try? stderr.close() }
+        let args = Args(model: directory.path,
+                        messagesFile: messagesURL.path,
+                        maxNew: 8)
+        let result = await run(args: args, stdout: stdout, stderr: stderr)
+        #expect(result.exitCode == 2)
+        #expect(try Self.capture(outURL).isEmpty)
+        #expect(try Self.capture(errURL)
+            == "error: image input is not available for this model\n")
+    }
+
+    /// `--no-thinking` and `--reasoning-effort off` ask the same thing (D11):
+    /// redundant but not contradictory, so the parse admits the pair and the
+    /// run uses `.off` either way.
+    @Test func noThinkingAndReasoningEffortOffParseTogether() throws {
+        let directory = try Self.writeQwen4ManifestDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let args = try Args.parse([
+            "--model", directory.path, "--chat-prompt", "hi",
+            "--no-thinking", "--reasoning-effort", "off",
+        ])
+        #expect(args.noThinking)
+        #expect(args.reasoningEffort == .off)
+    }
+
+    /// The family gate's errors name the flag, the family the pack declares,
+    /// and why — not just "an ArgsError". A directory that cannot answer the
+    /// family reads as the Gemma fallback, the same one the ceiling check
+    /// uses, and the rejection says so.
+    @Test func familyGateErrorsNameTheFlagAndTheFamily() throws {
+        let qwen4 = try Self.writeQwen4ManifestDirectory()
+        let qwen36 = try Self.writeQwenManifestDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: qwen4)
+            try? FileManager.default.removeItem(at: qwen36)
+        }
+        #expect(throws: ArgsError.invalidValue(
+            flag: "--reasoning-effort",
+            value: "the model at \(qwen36.path) is not Qwen4 "
+                + "(family qwen3_5_moe); this flag is Qwen4-only")) {
+            _ = try Args.parse([
+                "--model", qwen36.path, "--chat-prompt", "hi",
+                "--reasoning-effort", "high",
+            ])
+        }
+        // The unreadable directory falls back to Gemma.
+        #expect(throws: ArgsError.invalidValue(
+            flag: "--reasoning-effort",
+            value: "the model at m.gturbo is not Qwen4 "
+                + "(family gemma4); this flag is Qwen4-only")) {
+            _ = try Args.parse([
+                "--model", "m.gturbo", "--chat-prompt", "hi",
+                "--reasoning-effort", "high",
+            ])
+        }
+        // The mirror gate names Qwen3.6 the same way.
+        #expect(throws: ArgsError.invalidValue(
+            flag: "--reasoning-depth",
+            value: "the model at \(qwen4.path) is not Qwen3.6 "
+                + "(family qwen4_moe); this flag is Qwen-only")) {
+            _ = try Args.parse([
+                "--model", qwen4.path, "--chat-prompt", "hi",
+                "--reasoning-depth", "low",
+            ])
+        }
+    }
+
+    /// The CLI's message conversion maps roles and text only (S25, step 1):
+    /// every `GFTokenizer.Role` has its Qwen4 counterpart, a string content
+    /// becomes `.text`, an absent one `.none`, and a historical tool call
+    /// does not survive — the CLI surface has no tools.
+    @Test func qwen4ChatMessagesMapsRolesAndTextOnly() throws {
+        let messages = [
+            GFTokenizer.Message(role: .system, content: "be brief"),
+            GFTokenizer.Message(role: .user, content: nil),
+            GFTokenizer.Message(role: .assistant, content: "done"),
+            GFTokenizer.Message(role: .tool, content: "result",
+                                toolCallID: "call-1"),
+        ]
+        let mapped = try qwen4ChatMessages(messages)
+        #expect(mapped.count == 4)
+        #expect(mapped.map(\.role) == [.system, .user, .assistant, .tool])
+        #expect(mapped[0].content == .text("be brief"))
+        #expect(mapped[1].content == .none)
+        #expect(mapped[2].content == .text("done"))
+        #expect(mapped[3].content == .text("result"))
+        #expect(mapped[3].toolCalls.isEmpty)
+        #expect(mapped[3].toolCallID == nil)
+    }
+
+    /// The family-aware companion of the parse-level `--top-p` check, on the
+    /// Qwen4 config builder: the same disabled-top-k pairing is refused (D10).
+    @Test func qwen4GenerationConfigRefusesTopPWithoutTopK() {
+        let arguments = Args(model: "q4.gturbo", prompt: "hi",
+                             topK: nil, topP: 0.95,
+                             topKSet: true)
+        #expect(throws: ArgsError.invalidValue(
+            flag: "--top-p",
+            value: "0.95 requires --top-k between 1 and 256")) {
+            _ = try qwen4GenerationConfig(args: arguments,
+                                          effort: .high,
+                                          maxNewTokens: 8)
+        }
+    }
+
+    /// The closed failure the run reports when the model emits a tool-call
+    /// block anyway: the CLI has no tool surface (S25, step 3).
+    @Test func qwen4ToolCallRefusedNamesTheClosedFailure() {
+        #expect(Qwen4ToolCallRefused().description
+            == "tool call output is not available for this CLI")
+    }
 }
