@@ -278,6 +278,41 @@ public enum ContextAdmission {
 
     public static var hostMemoryBytes: UInt64 { ProcessInfo.processInfo.physicalMemory }
 
+    // MARK: - GPU working set (S23, 3.4)
+
+    /// The Metal-heap counterpart of `projectedFootprintBytes`: what the GPU
+    /// holds at this context — the resident weights mapped on the device, the
+    /// FP16 KV cache, the indexer block keys, the family's linear state and
+    /// the work buffers. The host-side reserve and the expert slots are not
+    /// charged here: they price RAM, not the working set (3.4). The
+    /// work-buffer figure is the caller's, because only the runner knows its
+    /// buffers; Qwen4 composes this in `Qwen4GPUAdmission`.
+    public static func gpuWorkingSetBytes(config: ArchConfig, maxContext: Int,
+                                          residentBytes: UInt64,
+                                          footprint: ModelFootprint,
+                                          workBufferBytes: UInt64) -> UInt64 {
+        fp16KVBytes(config: config, maxContext: maxContext)
+            + UInt64(maxContext) * footprint.indexerBlockKeyBytesPerToken
+            + residentBytes
+            + footprint.linearStateBytes
+            + workBufferBytes
+    }
+
+    /// The largest context whose projected GPU working set fits
+    /// `budgetBytes`, under the linear model
+    /// `fixedBytes + context × bytesPerToken ≤ budgetBytes`. The callers pass
+    /// the per-token rate (KV plus per-token state and work buffers) and the
+    /// constant part (resident weights, linear state, fixed work buffers and
+    /// one chunk of slack for the chunk-rounded buffers), so the answer is
+    /// conservative when the real buffers round up. Returns 0 when even the
+    /// constant part does not fit.
+    public static func largestGPUFittingContext(fixedBytes: UInt64, bytesPerToken: UInt64,
+                                                budgetBytes: UInt64) -> Int {
+        guard bytesPerToken > 0, budgetBytes > fixedBytes else { return 0 }
+        let fits = (budgetBytes - fixedBytes) / bytesPerToken
+        return fits > UInt64(Int.max) ? Int.max : Int(fits)
+    }
+
     /// One sentence naming what the context needs and what this Mac has, for a
     /// refusal, a hidden menu row's caption or a CLI warning.
     public static func needDescription(config: ArchConfig,

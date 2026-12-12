@@ -70,6 +70,115 @@ import Foundation
                 == .available)
     }
 
+    // MARK: - The GPU working set at load time (S23 step 2)
+
+    private let qwen4 = Qwen4Config.qwen4_35B_A3B
+
+    /// The Metal-heap projection sums the five terms of 3.4: resident
+    /// weights, FP16 KV, indexer block keys, linear state and work buffers.
+    @Test func theGPUProjectionSumsResidentKVKeysStateAndWorkBuffers() {
+        let resident: UInt64 = 1 << 30
+        let projected = ContextAdmission.gpuWorkingSetBytes(
+            config: config, maxContext: 32_768, residentBytes: resident,
+            footprint: footprint, workBufferBytes: 123)
+        #expect(projected == 32_768 * 20_480 + 32_768 * 640
+                        + resident + (64 << 20) + 123)
+    }
+
+    /// The largest-fitting-context arithmetic inverts the linear model, and
+    /// a budget that cannot even carry the constant part answers 0.
+    @Test func theLargestFittingContextInvertsTheLinearModel() {
+        #expect(ContextAdmission.largestGPUFittingContext(
+            fixedBytes: 1_000, bytesPerToken: 100, budgetBytes: 5_000) == 40)
+        #expect(ContextAdmission.largestGPUFittingContext(
+            fixedBytes: 1_000, bytesPerToken: 100, budgetBytes: 4_999) == 39)
+        #expect(ContextAdmission.largestGPUFittingContext(
+            fixedBytes: 1_000, bytesPerToken: 100, budgetBytes: 1_000) == 0)
+        #expect(ContextAdmission.largestGPUFittingContext(
+            fixedBytes: 1_000, bytesPerToken: 100, budgetBytes: 999) == 0)
+        #expect(ContextAdmission.largestGPUFittingContext(
+            fixedBytes: 0, bytesPerToken: 0, budgetBytes: 1 << 40) == 0)
+    }
+
+    /// At the pinned geometry the per-token GPU rate is the KV term
+    /// (20,480) plus the block keys (640) plus the indexer candidate buffers
+    /// (2048 rows × (8 × 512 + 4) B per 2048-token slice = 4,100).
+    @Test func theGPUBytesPerContextTokenIsTwentyFiveThousandTwoHundredTwenty() {
+        #expect(Qwen4GPUAdmission.gpuBytesPerContextToken(cfg: config, qwen4: qwen4)
+                == 25_220)
+    }
+
+    /// The work-buffer estimate is constant except across slice boundaries:
+    /// one more 2048-token slice of candidate buffers costs exactly
+    /// 2048 × (8 × 512 + 4) = 8,396,800 B, and it never shrinks.
+    @Test func theWorkBufferEstimateGrowsOnlyThroughTheCandidateSlices() {
+        let oneSlice = Qwen4GPUAdmission.workBufferBytes(
+            cfg: config, qwen4: qwen4, maxContext: 2_048)
+        let twoSlices = Qwen4GPUAdmission.workBufferBytes(
+            cfg: config, qwen4: qwen4, maxContext: 2_049)
+        #expect(twoSlices - oneSlice == 8_396_800)
+        var previous: UInt64 = 0
+        for context in [0, 2_048, 32_768, 131_072, 262_144, 524_288, 1_048_576] {
+            let bytes = Qwen4GPUAdmission.workBufferBytes(
+                cfg: config, qwen4: qwen4, maxContext: context)
+            #expect(bytes >= previous, "context \(context)")
+            previous = bytes
+        }
+    }
+
+    /// The load-time check with an injected device limit: the projection at
+    /// the limit passes (the boundary is inclusive), one byte below it the
+    /// refusal names the largest context that fits, and that context really
+    /// does project under the budget.
+    @Test func theLoadCheckRefusesWithTheLargestFittingContext() throws {
+        let resident: UInt64 = 1 << 30
+        let projectedAtOneMillion = ContextAdmission.gpuWorkingSetBytes(
+            config: config, maxContext: 1_048_576, residentBytes: resident,
+            footprint: footprint,
+            workBufferBytes: Qwen4GPUAdmission.workBufferBytes(
+                cfg: config, qwen4: qwen4, maxContext: 1_048_576))
+
+        // The boundary is inclusive, exactly as for the host rule.
+        try Qwen4GPUAdmission.admit(cfg: config, qwen4: qwen4, maxContext: 1_048_576,
+                                    residentBytes: resident,
+                                    recommendedMaxWorkingSetSize: projectedAtOneMillion)
+
+        let budget = projectedAtOneMillion - 1
+        do {
+            try Qwen4GPUAdmission.admit(cfg: config, qwen4: qwen4, maxContext: 1_048_576,
+                                        residentBytes: resident,
+                                        recommendedMaxWorkingSetSize: budget)
+            Issue.record("expected the one-byte-short budget to refuse")
+        } catch let error as Qwen4RunnerError {
+            guard case .gpuWorkingSetExceeds(let limit, let projected,
+                                             let requested, let fits) = error else {
+                Issue.record("wrong error: \(error)")
+                return
+            }
+            #expect(limit == budget)
+            #expect(projected == projectedAtOneMillion)
+            #expect(requested == 1_048_576)
+            let fixed = Qwen4GPUAdmission.fixedGPUBytes(
+                cfg: config, qwen4: qwen4, residentBytes: resident)
+            #expect(fits == Int((budget - fixed) / 25_220))
+            // The named context must really fit: the linear model is
+            // conservative, so its projection stays under the budget.
+            let projectedAtFits = ContextAdmission.gpuWorkingSetBytes(
+                config: config, maxContext: fits, residentBytes: resident,
+                footprint: footprint,
+                workBufferBytes: Qwen4GPUAdmission.workBufferBytes(
+                    cfg: config, qwen4: qwen4, maxContext: fits))
+            #expect(projectedAtFits <= budget)
+        }
+
+        // A budget below the constant part refuses with 0.
+        #expect(throws: Qwen4RunnerError.self) {
+            try Qwen4GPUAdmission.admit(cfg: config, qwen4: qwen4, maxContext: 32_768,
+                                        residentBytes: resident,
+                                        recommendedMaxWorkingSetSize: 1)
+        }
+    }
+
     // MARK: - From the installed manifest
 
     /// A Qwen4 manifest answers with the Qwen4 geometry and the provisional

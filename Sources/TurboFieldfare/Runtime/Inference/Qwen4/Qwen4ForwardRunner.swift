@@ -464,6 +464,15 @@ final class Qwen4ForwardRunner: LogitProducer,
         self.indexerSlices = max(
             1, (maxIndexerBlocks + Qwen4Indexer.topK - 1) / Qwen4Indexer.topK)
 
+        // S23: the GPU working-set admission (3.4), before anything is
+        // allocated. Resident weights + KV + indexer block keys + state +
+        // work buffers must fit the device's recommended maximum; the error
+        // names the largest context that does.
+        try Qwen4GPUAdmission.admit(
+            cfg: cfg, qwen4: qwen4, maxContext: maxContext,
+            residentBytes: UInt64(model.residentBuffer.buffer.length),
+            recommendedMaxWorkingSetSize: context.device.recommendedMaxWorkingSetSize)
+
         self.cache = try Qwen4Cache(device: context.device,
                                     config: cfg,
                                     qwen4: qwen4,
@@ -3075,6 +3084,10 @@ enum Qwen4RunnerError: Error, CustomStringConvertible {
     case commandBufferFailed
     case argumentBufferFailed(name: String)
     case unexpectedDtype(name: String, expected: UInt8, actual: UInt8)
+    /// S23: the projected GPU working set at the requested context does not
+    /// fit the device's recommended maximum (3.4).
+    case gpuWorkingSetExceeds(deviceLimitBytes: UInt64, projectedBytes: UInt64,
+                              requestedContext: Int, maxContextFits: Int)
 
     var description: String {
         switch self {
@@ -3086,6 +3099,11 @@ enum Qwen4RunnerError: Error, CustomStringConvertible {
             return "Qwen4 runner \(name) argument buffer allocation failed"
         case .unexpectedDtype(let name, let expected, let actual):
             return "Qwen4 runner tensor \(name) has dtype \(actual), expected \(expected)"
+        case .gpuWorkingSetExceeds(let limit, let projected, let requested, let fits):
+            return "Qwen4 context \(requested) projects a GPU working set of \(projected) B "
+                + "(resident weights + KV + indexer block keys + state + work buffers); "
+                + "this device recommends at most \(limit) B. "
+                + "The largest context that fits is \(fits)."
         }
     }
 }
