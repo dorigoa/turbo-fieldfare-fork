@@ -134,7 +134,6 @@ import TurboFieldfareFormat
         #expect(SupportedModelVariant.qwen36.family == .qwen35Moe)
         #expect(SupportedModelVariant.qwen4.family == .qwen4Moe)
         #expect(SupportedModelVariant.gemma4Variants == [.int4, .int8])
-        #expect(SupportedModelVariant.appPickerVariants == [.int4, .int8, .qwen36])
         #expect(SupportedModelVariant.allCases.count == 4)
     }
 

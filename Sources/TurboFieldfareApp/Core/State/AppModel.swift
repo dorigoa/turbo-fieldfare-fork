@@ -374,7 +374,7 @@ public final class AppModel {
         // launch variant's shown — its own if the user saved some, else the
         // family's defaults.
         var savedSampling: [AppModelVariant: AppSamplingValues] = [:]
-        for family in [AppModelVariant.int4, .qwen36] {
+        for family in [AppModelVariant.int4, .qwen36, .qwen4] {
             savedSampling[family] = settings.sampling(for: family)
         }
         self.savedSampling = savedSampling
@@ -388,14 +388,14 @@ public final class AppModel {
         // family's saved choice (only Qwen can have one), and the launch
         // variant's shown.
         var savedThinkingEnabled: [AppModelVariant: Bool] = [:]
-        for family in [AppModelVariant.int4, .qwen36] {
+        for family in [AppModelVariant.int4, .qwen36, .qwen4] {
             savedThinkingEnabled[family] = settings.thinkingEnabled(for: family)
         }
         self.savedThinkingEnabled = savedThinkingEnabled
         self.thinkingEnabled = savedThinkingEnabled[Self.samplingKey(for: variant)] ?? true
         // The depth is read per family exactly as the switch is.
         var savedReasoningDepth: [AppModelVariant: AppReasoningDepth] = [:]
-        for family in [AppModelVariant.int4, .qwen36] {
+        for family in [AppModelVariant.int4, .qwen36, .qwen4] {
             savedReasoningDepth[family] = settings.reasoningDepth(for: family)
         }
         self.savedReasoningDepth = savedReasoningDepth
@@ -1365,9 +1365,13 @@ public final class AppModel {
     /// The early read lives in Gemma's runner (`RealForwardRunner`), sized
     /// from the loaded model's expert stride, so it serves both Gemma
     /// variants. `LanguageModelRunnerFactory` never hands Qwen's runner the
-    /// runtime configuration, so for Qwen the switch would change nothing.
+    /// runtime configuration — neither Qwen3.6's nor Qwen4's init takes one —
+    /// so for either Qwen family the switch would change nothing (S27).
     public var isExpertPrefetchAvailable: Bool {
-        modelVariant != .qwen36
+        switch modelVariant {
+        case .int4, .int8: true
+        case .qwen36, .qwen4: false
+        }
     }
 
     /// What a load uses: the saved settings, without expert prefetch for a
@@ -2547,9 +2551,13 @@ public final class AppModel {
 
     /// The family slot a variant's sampling lives in: the two Gemma variants
     /// share the keys written before variants ever existed, Qwen3.6 has its
-    /// own (S24).
+    /// own (S24), and Qwen4 its own as well (S27).
     private static func samplingKey(for variant: AppModelVariant) -> AppModelVariant {
-        variant == .qwen36 ? .qwen36 : .int4
+        switch variant {
+        case .int4, .int8: .int4
+        case .qwen36: .qwen36
+        case .qwen4: .qwen4
+        }
     }
 
     /// The sampling values on screen right now; they belong to `modelVariant`.
@@ -2578,11 +2586,12 @@ public final class AppModel {
             loadModelOnLaunch: loadModelOnLaunch,
             modelVariant: savedModelVariant,
             selectedModelPathInt8: savedModelPaths[.int8],
-            selectedModelPathQwen36: savedModelPaths[.qwen36])
+            selectedModelPathQwen36: savedModelPaths[.qwen36],
+            selectedModelPathQwen4: savedModelPaths[.qwen4])
         // The sampling on screen belongs to the variant being shown; every
         // other family is written back with its own saved values, so an edit
         // made on one model never persists as the other's keys (S24).
-        for family in [AppModelVariant.int4, .qwen36] {
+        for family in [AppModelVariant.int4, .qwen36, .qwen4] {
             let values = Self.samplingKey(for: modelVariant) == family
                 ? screenSampling
                 : savedSampling[family] ?? family.defaultSampling

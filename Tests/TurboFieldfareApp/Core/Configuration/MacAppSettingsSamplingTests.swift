@@ -113,12 +113,82 @@ import Testing
         #expect(read.sampling(for: .qwen36) == AppModelVariant.qwen36.defaultSampling)
     }
 
+    /// S27: Qwen4 keeps its sampling under its own keys with the same rules
+    /// as Qwen3.6 — a changed record round-trips, one at the defaults stays
+    /// unsaved, and neither family's record moves.
+    @Test func aChangedQwen4SamplingRoundTripsUnderItsOwnKeys() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent(MacAppSettings.fileName)
+        var settings = MacAppSettings(temperature: 0.2, topK: 64, topP: 0.95)
+        settings.setSampling(AppSamplingValues(temperature: 0.7, topKEnabled: true, topK: 20,
+                                               topPEnabled: true, topP: 0.8),
+                             for: .qwen4)
+        try MacAppSettingsFileStore.save(settings, at: file)
+
+        let read = try #require(try MacAppSettingsFileStore.load(at: file))
+        #expect(read.temperatureQwen4 == 0.7)
+        #expect(read.topKQwen4 == 20)
+        #expect(read.sampling(for: .qwen4).temperature == 0.7)
+        #expect(read.sampling(for: .qwen4).topP == 0.8)
+        #expect(read.temperature == 0.2, "the Gemma record moved over a Qwen4 edit")
+        #expect(read.temperatureQwen36 == nil, "the Qwen3.6 record absorbed a Qwen4 edit")
+        #expect(read.sampling(for: .qwen36) == AppModelVariant.qwen36.defaultSampling)
+        let raw = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        #expect(raw["temperatureQwen4"] as? Double == 0.7)
+    }
+
+    /// A Qwen4 sampling equal to the family defaults was never really moved:
+    /// the overrides are dropped, so the defaults keep steering.
+    @Test func qwen4SamplingAtTheDefaultsStaysUnsaved() throws {
+        var settings = MacAppSettings()
+        settings.setSampling(AppSamplingValues(temperature: 0.7, topKEnabled: true, topK: 20,
+                                               topPEnabled: true, topP: 0.8),
+                             for: .qwen4)
+        #expect(settings.temperatureQwen4 == 0.7)
+        settings.setSampling(AppModelVariant.qwen4.defaultSampling, for: .qwen4)
+        #expect(settings.temperatureQwen4 == nil)
+    }
+
+    /// The Qwen4 thinking and depth keys follow the Qwen3.6 rules exactly:
+    /// the shipped state is remembered as absence, a change round-trips.
+    @Test func qwen4ThinkingAndDepthKeysRoundTripUnderTheirOwnKeys() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent(MacAppSettings.fileName)
+        var settings = MacAppSettings()
+        settings.setThinkingEnabled(false, for: .qwen4)
+        settings.setReasoningDepth(.unbounded, for: .qwen4)
+        try MacAppSettingsFileStore.save(settings, at: file)
+
+        let read = try #require(try MacAppSettingsFileStore.load(at: file))
+        #expect(read.thinkingEnabledQwen4 == false)
+        #expect(!read.thinkingEnabled(for: .qwen4))
+        #expect(read.thinkingEnabled(for: .qwen36), "the Qwen3.6 frame closed over a Qwen4 edit")
+        #expect(read.reasoningDepthQwen4 == .unbounded)
+        #expect(read.reasoningDepth(for: .qwen4) == .unbounded)
+        #expect(read.reasoningDepth(for: .qwen36) == AppReasoningDepth.familyDefault)
+        let raw = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        #expect(raw["thinkingEnabledQwen4"] as? Bool == false)
+        #expect(raw["reasoningDepthQwen4"] as? String == "unbounded")
+
+        // Back at the shipped state, both keys go away again.
+        settings.setThinkingEnabled(true, for: .qwen4)
+        settings.setReasoningDepth(AppReasoningDepth.familyDefault, for: .qwen4)
+        #expect(settings.thinkingEnabledQwen4 == nil)
+        #expect(settings.reasoningDepthQwen4 == nil)
+    }
+
     /// Overrides are written as a complete set; half of one names values no
     /// slider could have produced, which is settings recovery, not guessing.
     @Test(arguments: ["\"temperatureQwen36\":1.5",
                       "\"temperatureQwen36\":1.5,\"topKEnabledQwen36\":true",
                       "\"temperatureQwen36\":3.0,\"topKEnabledQwen36\":true,\"topKQwen36\":20,"
-                          + "\"topPEnabledQwen36\":true,\"topPQwen36\":0.95"])
+                          + "\"topPEnabledQwen36\":true,\"topPQwen36\":0.95",
+                      "\"temperatureQwen4\":1.5",
+                      "\"temperatureQwen4\":1.5,\"topKEnabledQwen4\":true",
+                      "\"temperatureQwen4\":3.0,\"topKEnabledQwen4\":true,\"topKQwen4\":20,"
+                          + "\"topPEnabledQwen4\":true,\"topPQwen4\":0.95"])
     func aDamagedQwenSamplingRecordIsRefused(_ fields: String) throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

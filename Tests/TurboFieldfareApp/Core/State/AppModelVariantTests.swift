@@ -54,6 +54,34 @@ import TurboFieldfare
         #expect(back.selectedModelPathInt8 == eightBit.path)
     }
 
+    /// S27: Qwen4 is selectable like every other variant — switching moves to
+    /// its own `qwen4.gturbo` directory, offers its own download, and saves
+    /// under its own location key without touching the others.
+    @MainActor @Test func switchingToQwen4MovesTheLocationAndSavesItsOwnKey() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fourBit = root.appendingPathComponent("gemma4.gturbo", isDirectory: true)
+        _ = try makeCompleteModelInstall("switch-qwen4", at: fourBit)
+        let model = makeModel(root: root, client: MockLifecycleInferenceClient(),
+                              host: thirtyTwoGigabyteHost)
+        try #require(model.modelVariant == .int4)
+
+        await model.setModelVariant(.qwen4)
+
+        let qwen4 = root.appendingPathComponent("qwen4.gturbo", isDirectory: true)
+        #expect(model.modelVariant == .qwen4)
+        #expect(model.modelPathText == qwen4.path)
+        #expect(model.installDescriptor == .descriptor(for: .qwen4))
+        #expect(model.installationStatus == .missing)
+        #expect(model.canInstallModel, "the Qwen4 download must be offered")
+        let saved = try #require(try MacAppSettingsFileStore.load(at: AppDataLocation.settingsURL(in: root)))
+        #expect(saved.modelVariant == .qwen4)
+        #expect(saved.selectedModelPathQwen4 == qwen4.path)
+        #expect(saved.selectedModelPath == fourBit.path, "the legacy key must keep naming the 4-bit model")
+        #expect(saved.selectedModelPathInt8 == nil)
+        #expect(saved.selectedModelPathQwen36 == nil)
+    }
+
     /// Loading goes to the chosen variant's directory; that the decode service
     /// then sizes it from the manifest is `DecodeLoadAdmissionTests`.
     @MainActor @Test func anInstalledEightBitModelLoadsFromItsOwnDirectory() async throws {

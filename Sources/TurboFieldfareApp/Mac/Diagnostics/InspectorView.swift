@@ -227,9 +227,8 @@ struct InspectorView: View {
     private var modelSection: some View {
         Section("Model") {
             LabeledContent("Model") {
-                // Qwen4 is in the catalog but not selectable here yet (S27).
                 Picker("Model", selection: modelVariantBinding) {
-                    ForEach(AppModelVariant.appPickerVariants, id: \.self) { variant in
+                    ForEach(AppModelVariant.allCases, id: \.self) { variant in
                         Text(variant.shortLabel).tag(variant)
                     }
                 }

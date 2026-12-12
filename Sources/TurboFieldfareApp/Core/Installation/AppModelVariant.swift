@@ -55,8 +55,10 @@ extension SupportedModelVariant {
         switch self {
         case .int4, .int8: .forProfile(quantProfile)
         case .qwen36: .qwen36Provisional
-        // Provisional until S23 measures the Qwen4 footprint; S27 swaps it.
-        case .qwen4: .qwen36Provisional
+        // S23's Qwen4 footprint: the Qwen3.6 figures where the architecture
+        // carries over, plus the indexer's 640 B per token. S30 refines it
+        // with the measured peak.
+        case .qwen4: .qwen4Provisional
         }
     }
 

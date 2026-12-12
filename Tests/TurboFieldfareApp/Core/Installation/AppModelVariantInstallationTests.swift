@@ -40,6 +40,9 @@ import TurboFieldfare
         #expect(AppModelVariant.int8.quantProfile == .affine8)
         #expect(AppModelVariant.int4.modelFootprint == .affine4Measured)
         #expect(AppModelVariant.int8.modelFootprint == .affine8Provisional)
+        // S27: Qwen4 answers with S23's Qwen4 footprint, not Qwen3.6's.
+        #expect(AppModelVariant.qwen36.modelFootprint == .qwen36Provisional)
+        #expect(AppModelVariant.qwen4.modelFootprint == .qwen4Provisional)
     }
 
     /// S24: the two large downloads carry their caveat, derived from the
@@ -53,14 +56,12 @@ import TurboFieldfare
             == "~31 GB download; 16 GB memory recommended")
     }
 
-    /// S24 lifted the Gemma-only filter and S4 re-added one for Qwen4: the
-    /// pickers list `appPickerVariants`, every catalog variant except Qwen4
-    /// until S27 makes it selectable. `gemma4Variants` stays as the catalog's
-    /// own view of the Gemma entries.
+    /// S27 lifted S4's filter: the pickers list `allCases`, every catalog
+    /// variant including Qwen4. `gemma4Variants` stays as the catalog's own
+    /// view of the Gemma entries.
     @Test func theAppOffersEveryCatalogVariant() {
         #expect(AppModelVariant.allCases == [.int4, .int8, .qwen36, .qwen4])
         #expect(AppModelVariant.gemma4Variants == [.int4, .int8])
-        #expect(AppModelVariant.appPickerVariants == [.int4, .int8, .qwen36])
         #expect(AppModelVariant.int4.family == nil)
         #expect(AppModelVariant.int8.family == nil)
         #expect(AppModelVariant.qwen36.family != nil)
@@ -129,6 +130,7 @@ import TurboFieldfare
         #expect(resolve(.int4) == "/repo/scratch/gemma4.gturbo")
         #expect(resolve(.int8) == "/repo/scratch/gemma4-8bit.gturbo")
         #expect(resolve(.qwen36) == "/repo/scratch/qwen36.gturbo")
+        #expect(resolve(.qwen4) == "/repo/scratch/qwen4.gturbo")
     }
 
     @Test func aStandaloneAppKeepsEachVariantInApplicationSupport() {
@@ -158,6 +160,8 @@ import TurboFieldfare
             == "/Users/someone/LLM/TurboFieldfare/gemma4-8bit.gturbo")
         #expect(AppModelLocation.defaultURL(for: .qwen36, besideFourBit: fourBit).path
             == "/Users/someone/LLM/TurboFieldfare/qwen36.gturbo")
+        #expect(AppModelLocation.defaultURL(for: .qwen4, besideFourBit: fourBit).path
+            == "/Users/someone/LLM/TurboFieldfare/qwen4.gturbo")
         #expect(AppModelLocation.defaultURL(for: .int4, besideFourBit: fourBit) == fourBit)
     }
 
