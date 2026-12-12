@@ -608,9 +608,10 @@ public actor ServerModelSession: ServerInferenceBackend {
         // where the load below reports the precise reason.
         let manifestVariant = try ServerModelVariant.read(modelDirectory: modelDirectory)
         let family = manifestVariant?.family ?? .gemma4
-        // A Qwen pack has no vision companion at all (D12): an explicit
-        // `--vision-pack` for it is a startup mistake, refused with the path.
-        if family == .qwen35Moe, let visionPackURL {
+        // A text-only family (D12: Qwen3.6 and Qwen4) has no vision
+        // companion at all: an explicit `--vision-pack` for one is a
+        // startup mistake, refused with the path.
+        if family.servesTextOnly, let visionPackURL {
             throw ServerModelSessionError.visionUnsupportedForQwen(
                 path: visionPackURL.path)
         }
@@ -717,7 +718,7 @@ public actor ServerModelSession: ServerInferenceBackend {
         // text-serving load must fail.
         let resolvedVisionPackURL = visionPackURL
             ?? (try? VisionPackLocation.companionURL(forTextModel: modelDirectory))
-        if family == .qwen35Moe {
+        if family.servesTextOnly {
             // D12: no image tower, no companion pack, nothing to probe:
             // Qwen serving is text-only, reported as `missing` by `/health`
             // and `["text"]` by `/v1/models`.
@@ -885,10 +886,11 @@ public actor ServerModelSession: ServerInferenceBackend {
 
     public func prepare(_ request: ValidatedChatRequest) async throws -> ServerPreparedRequest {
         if !request.imageFiles.isEmpty || request.multimodalMessages != nil {
-            if family == .qwen35Moe {
-                // D12: a Qwen pack has no image tower and no companion pack.
-                // Refused here, before any token or GPU work, fail-closed:
-                // an image is never accepted and then ignored.
+            if family.servesTextOnly {
+                // D12: a text-only family's pack has no image tower and no
+                // companion pack. Refused here, before any token or GPU
+                // work, fail-closed: an image is never accepted and then
+                // ignored.
                 throw ServerRequestError.invalid(
                     message: "image input is not available for this model",
                     param: "messages", code: "image_not_supported")

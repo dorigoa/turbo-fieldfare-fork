@@ -260,7 +260,7 @@ final class StreamingChatRequestBody {
             if header.hasPrefix("data:image/") {
                 // D12: the same 400 the session's guard answers, raised here
                 // before any byte is staged.
-                if family == .qwen35Moe {
+                if family.servesTextOnly {
                     throw ServerRequestError.invalid(
                         message: "image input is not available for this model",
                         param: "messages", code: "image_not_supported")

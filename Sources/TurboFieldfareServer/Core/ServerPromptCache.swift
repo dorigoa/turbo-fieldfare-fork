@@ -340,11 +340,11 @@ struct ServerPromptCache: Sendable {
         let closesToolTurn: Bool
         switch family {
         case .gemma4: closesToolTurn = entry.assistantTurn.rawStopReason == .toolCalls
-        case .qwen35Moe: closesToolTurn = entry.assistantTurn.rawStopReason == .endOfTurn
-        case .qwen4Moe:
-            // S3 fail-closed branch: Qwen4 prompt reuse arrives with S26;
-            // until then a cached tool turn is never resumed.
-            return .miss(.unsupportedContinuation)
+        case .qwen35Moe, .qwen4Moe:
+            // S26: Qwen4 closes its turns on `im_end` like Qwen3.6 — no
+            // tool-result wait token — so both Qwen families accept the
+            // same closure here.
+            closesToolTurn = entry.assistantTurn.rawStopReason == .endOfTurn
         }
         guard closesToolTurn,
               continuation.count == calls.count,

@@ -87,9 +87,15 @@ public struct ServerModelDescription: Equatable, Sendable {
     /// unreadable template is reported as empty rather than failing startup:
     /// the session has already refused a model that needs one.
     public static func load(modelDirectory: URL, family: ModelFamily) -> ServerModelDescription {
-        let folder = family == .qwen35Moe
-            ? QwenTokenizer.tokenizerFolder(forModelDirectory: modelDirectory)
-            : GFTokenizer.tokenizerFolder(forModelDirectory: modelDirectory)
+        let folder: URL?
+        switch family {
+        case .gemma4:
+            folder = GFTokenizer.tokenizerFolder(forModelDirectory: modelDirectory)
+        case .qwen35Moe:
+            folder = QwenTokenizer.tokenizerFolder(forModelDirectory: modelDirectory)
+        case .qwen4Moe:
+            folder = Qwen4Tokenizer.tokenizerFolder(forModelDirectory: modelDirectory)
+        }
         let template = folder
             .flatMap { folder in
                 try? String(contentsOf: folder.appendingPathComponent("chat_template.jinja"),
