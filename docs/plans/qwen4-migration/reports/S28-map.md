@@ -12,14 +12,13 @@ Flusso: App (`TurboFieldfareMacApp.swift:110` usa `DecodeServiceInferenceClient`
   `Qwen4ForwardRunner`); `loadTokenizer(family:)` della factory → `Qwen4Tokenizer.load`.
 - `loadTokenizer(family:for:)` :553 — ramo `.qwen4Moe` :574: attende
   `Qwen4Tokenizer` (fatto, fail-closed sugli altri tipi).
-- `promptRenderer(family:tokenizer:enableThinking:)` :600 — ramo `.qwen4Moe`
-  :621 costruisce `Qwen4ConversationPromptRenderer(tokenizer:reasoningEffort:)`
-  con `enableThinking ? .high : .off` (pontino fino al passo 3).
-- `reasoningBudget(for:tokenizer:)` :647 — nil per Qwen4 (D11). Non toccare.
-- `run(request:...)` :1005 — `turnRenderer` :1043: se `request.enableThinking
-  == false` ricostruisce il renderer con `enableThinking: false`, altrimenti usa
-  quello di sessione. Passo 3: l'effort della richiesta deve selezionare il
-  renderer qui (ramo Qwen4).
+- `promptRenderer(family:tokenizer:enableThinking:reasoningEffort:)` :600 —
+  ramo `.qwen4Moe` usa `reasoningEffort ?? (enableThinking ? .high : .off)`
+  (il mapping legacy è il fallback per peer senza il campo; passo 3 fatto).
+- `reasoningBudget(for:tokenizer:)` :660 — nil per Qwen4 (D11). Non toccare.
+- `run(request:...)` :1005 — `turnRenderer` :1047: per `.qwen4Moe` confronta
+  l'effort voluto (`request.reasoningEffort`, fallback dal flag) con quello
+  del renderer di sessione e ricostruisce solo se diverso (passo 3 fatto).
 - `runConversationTurn` :907 — `conversationForTurn` :875 crea
   `MultimodalConversation(...)`; `setPromptRenderer(renderer)` prima di
   codificare; `conversation.send(...onThinking:onProgress:)`.
@@ -50,29 +49,42 @@ Flusso: App (`TurboFieldfareMacApp.swift:110` usa `DecodeServiceInferenceClient`
   `Qwen4ReasoningEffort`/`Qwen4ChatOptions` in `Qwen4ChatTypes.swift`;
   `Qwen4AssistantDecoder.consume(tokenID:delta:)` :68, `finish()` :139.
 
-## Interruttore e indicatore "Thinking…"
-- `AppModel.swift`: `thinkingEnabled` :132, `savedThinkingEnabled` :63, reload al
-  cambio variante :1285–1286, `isThinking` :179 (alimentato dall'evento
-  `.thinking`, `RealInferenceClient.swift:1075–1076`), `isThinkingControlAvailable`
-  :1589–1591 (oggi solo `.qwen36`), request :3335–3348 (`enableThinking` e
-  `reasoningBudgetTokens` inviati solo se il controllo è disponibile),
-  `currentSettings()` :2680–2695.
-- UI: `Mac/Diagnostics/InspectorView.swift:438–455` — `Toggle("Thinking",
-  isOn: $model.thinkingEnabled)` + slot ragionamento (depth) sotto
-  `if model.isThinkingControlAvailable`; `Core/State/AppPresentationState.swift:193`
-  — label `"Thinking…"` / `"Generating"` da `isThinking`.
-- `MacAppSettings.swift`: `thinkingEnabledQwen4` :70 (chiave additiva già presente),
-  `thinkingEnabled(for:)` :366–371, `setThinkingEnabled(_:for:)` :378–383.
+## Interruttore, effort e indicatore "Thinking…"
+- `AppModel.swift`: `thinkingEnabled` :132, `savedThinkingEnabled` :63,
+  `qwen4ReasoningEffort` :143 (default `.high`) + `savedQwen4ReasoningEffort`
+  :146 (carico init :415, save/restore al cambio variante :1304–1305),
+  reload al cambio variante :1285–1295, `isThinking` :179 (alimentato
+  dall'evento `.thinking`), `isThinkingControlAvailable` :1596 (solo
+  `.qwen36`), `isReasoningEffortControlAvailable` :1613 (solo `.qwen4`,
+  passo 3), request :3368–3385 (`enableThinking`/`reasoningBudgetTokens`
+  solo se il controllo Qwen3.6 è disponibile; `reasoningEffort` solo per
+  `.qwen4`), `currentSettings()` :2700–2726 (il loop riscrive anche
+  `setReasoningEffort`).
+- UI: `Mac/Diagnostics/InspectorView.swift:440–490` — `Toggle("Thinking",
+  isOn: $model.thinkingEnabled)` + slot depth sotto
+  `if model.isThinkingControlAvailable`; `else if
+  model.isReasoningEffortControlAvailable` :466 — `Picker("Reasoning
+  effort", selection: $model.qwen4ReasoningEffort)` (id
+  `inspector.reasoningEffort`, `AccessibilityID.swift:117`), nessun depth
+  per Qwen4; `Core/State/AppPresentationState.swift:193` — label
+  `"Thinking…"` / `"Generating"` da `isThinking`.
+- `MacAppSettings.swift`: `thinkingEnabledQwen4` :70,
+  `reasoningEffortQwen4: String?` :82 (raw name, additiva),
+  `reasoningEffort(for:)` :430 (assente/nome sconosciuto → `.high`),
+  `setReasoningEffort(_:for:)` :441 (`.high` memorizzato come assenza),
+  decode :306; `thinkingEnabled(for:)`/`setThinkingEnabled` invariati.
 
 ## Protocollo di decodifica
 - `TurboFieldfareDecodeProtocol/DecodeProtocol.swift`: `DecodeGenerationRequest`
-  :86–160 (`enableThinking` :123, `reasoningBudgetTokens` :130, init :132);
-  `DecodeRestoreConversationRequest` :199–208 (replay token/immagini al restore).
-  Passo 3: campo opzionale `reasoningEffort` (assente = oggi).
-- Pass-through: `DecodeServiceInferenceClient.swift:249–250` (app → request) e
-  `DecodeService/Entry.swift:320–340` (request → `AppGenerationRequest`,
-  `enableThinking` :339, `reasoningBudgetTokens` :340).
-- `AppGenerationRequest.swift:38` `enableThinking: Bool?` (+ init :58).
+  :86 (`enableThinking` :123, `reasoningBudgetTokens` :130,
+  `reasoningEffort: String?` :137 — raw name, absent = oggi; Codable
+  sintetizzato, `decodeIfPresent`); `DecodeRestoreConversationRequest` :207.
+  Il target non dipende da `TurboFieldfare`: il campo è una String.
+- Pass-through: `DecodeServiceInferenceClient.swift:251` (`rawValue`),
+  `DecodeService/Entry.swift:325–354` (parse fail-closed →
+  `DecodeServiceError.invalidReasoningEffort` :11/:329).
+- `AppGenerationRequest.swift:46` `reasoningEffort: Qwen4ReasoningEffort?`
+  (+ init :64).
 
 ## Cronologia e variante
 - `Core/History/ConversationRecord.swift:196` `thinking: String?` (init :222).
@@ -94,16 +106,17 @@ Flusso: App (`TurboFieldfareMacApp.swift:110` usa `DecodeServiceInferenceClient`
 - Passo 2 (fatto, 3a54a92): `family(of:)`, rami `.qwen4Moe` di `loadTokenizer`
   e `promptRenderer`, `Qwen4ConversationPromptRenderer` + adattatore decoder
   in `Runtime/Generation/`, ID passato nei due loop; D7 coperto dai
-  meccanismi generici. Pontino: `promptRenderer` mappa `enableThinking`
-  su `.off`/`.high` finché il passo 3 non porta l'effort nativo.
-- Passo 3: `reasoningEffort` opzionale in `DecodeGenerationRequest` +
-  pass-through nei due client + `AppGenerationRequest`; effort picker in
-  InspectorView al posto del Toggle per Qwen4 (`isThinkingControlAvailable`
-  :1589 oggi solo `.qwen36`); chiave settings additiva (schema:
-  `thinkingEnabledQwen4` :70); `turnRenderer` in `run` (:1043) selezionato
-  dall'effort — il renderer Qwen4 lo accetta già
-  (`Qwen4ConversationPromptRenderer(tokenizer:reasoningEffort:)`); ricordare
-  `AppModelVariant.defaultSampling(reasoningEffort:)` e la regola
-  «a default l'override sparisce» di `MacAppSettings.setSampling`.
-- Passo 4: verifica che history/continuabilità usino il `modelID` Qwen4 (git
-  per il resto invariato); test.
+  meccanismi generici.
+- Passo 3 (fatto, fce0e96): campo `reasoningEffort` (String sul wire) in
+  `DecodeGenerationRequest` → `DecodeServiceInferenceClient` → `Entry`
+  (parse fail-closed) → `AppGenerationRequest`; picker effort in
+  InspectorView per `.qwen4`; chiave `reasoningEffortQwen4` salvata;
+  `turnRenderer` selezionato dall'effort. Non fatto (scelta documentata):
+  la lega effort→default di campionamento.
+- Passo 4: verifica che history/continuabilità usino il `modelID` Qwen4
+  (`mlx-community/Qwen4-35B-A3B-4bit-text`) via
+  `ConversationContinuability.evaluate` keyed su `modelID` e
+  `AppModelVariant.variant(forRepoID:)` (meccanismo generico, git per il
+  resto invariato); controllare anche il campo `thinking: String?` di
+  `ConversationRecord.swift:196` (init :222): come oggi viene scritto per
+  Qwen3.6 e se il ragionamento Qwen4 deve follow-lo stesso percorso. Test.
