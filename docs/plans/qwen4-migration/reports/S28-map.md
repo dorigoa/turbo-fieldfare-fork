@@ -69,10 +69,9 @@ Flusso: App (`TurboFieldfareMacApp.swift:110` usa `DecodeServiceInferenceClient`
   per Qwen4; `Core/State/AppPresentationState.swift:193` — label
   `"Thinking…"` / `"Generating"` da `isThinking`.
 - `MacAppSettings.swift`: `thinkingEnabledQwen4` :70,
-  `reasoningEffortQwen4: String?` :82 (raw name, additiva),
-  `reasoningEffort(for:)` :430 (assente/nome sconosciuto → `.high`),
-  `setReasoningEffort(_:for:)` :441 (`.high` memorizzato come assenza),
-  decode :306; `thinkingEnabled(for:)`/`setThinkingEnabled` invariati.
+  `reasoningEffortQwen4: String?` :82 (raw name, additiva), `reasoningEffort(for:)`
+  :430 (assente/nome sconosciuto → `.high`), `setReasoningEffort(_:for:)` :441
+  (`.high` memorizzato come assenza), decode :306; `thinkingEnabled(for:)`/`setThinkingEnabled` invariati.
 
 ## Protocollo di decodifica
 - `TurboFieldfareDecodeProtocol/DecodeProtocol.swift`: `DecodeGenerationRequest`
@@ -82,17 +81,20 @@ Flusso: App (`TurboFieldfareMacApp.swift:110` usa `DecodeServiceInferenceClient`
   Il target non dipende da `TurboFieldfare`: il campo è una String.
 - Pass-through: `DecodeServiceInferenceClient.swift:251` (`rawValue`),
   `DecodeService/Entry.swift:325–354` (parse fail-closed →
-  `DecodeServiceError.invalidReasoningEffort` :11/:329).
-- `AppGenerationRequest.swift:46` `reasoningEffort: Qwen4ReasoningEffort?`
-  (+ init :64).
+  `DecodeServiceError.invalidReasoningEffort` :11/:329);
+  `AppGenerationRequest.swift:46` `reasoningEffort: Qwen4ReasoningEffort?` (+ init :64).
 
-## Cronologia e variante
-- `Core/History/ConversationRecord.swift:196` `thinking: String?` (init :222).
+## Cronologia e variante (verificata al passo 4)
+- `Core/History/ConversationRecord.swift:196` `thinking: String?` (init :222):
+  nessun writer né reader per nessuna famiglia (campo di formato dal 4c6db1e)
+  — Qwen4 percorre lo stesso percorso, cioè nessuno.
 - `Core/State/AppModelHistory.swift:525–560`: continuabilità via
-  `ConversationContinuability.evaluate(meta:currentContext:identity:)` keyed sul
-  `modelID` del manifest; `recordedOtherVariant(of:)` via
-  `AppModelVariant.variant(forRepoID:)`. Meccanismo già generico: Qwen4 entra se
-  il suo `modelID` (`mlx-community/Qwen4-35B-A3B-4bit-text`) mappa la variante.
+  `ConversationContinuability.evaluate` keyed sul `modelID` del manifest;
+  `recordedOtherVariant(of:)` via `variant(forRepoID:)`. Verificato: il
+  manifest Qwen4 porta `modelID` = `qwen4.repoID`
+  (`mlx-community/Qwen4-35B-A3B-4bit-text`) e l'hash pinnato;
+  `forModelDirectory` è family-aware (D2) e `detectVariant` mappa l'hash;
+  la sidebar dice «recorded with Qwen4» via `shortLabel`.
 - `Core/Installation/AppModelVariant.swift`: `case .qwen4` esiste (catalogo S27),
   `defaultSampling(reasoningEffort:)` :110–121 (aggancio S27 per lo step 3;
   `MacAppSettings.setSampling` confronta coi default di famiglia — rileggere la
@@ -100,23 +102,20 @@ Flusso: App (`TurboFieldfareMacApp.swift:110` usa `DecodeServiceInferenceClient`
   `isExpertPrefetchAvailable` false per `.qwen4` :132–134.
 - `TurboFieldfareDecodeService/DecodeLoadAdmission.swift:36–80`: ceiling per
   famiglia dal manifest (D13), Qwen4 già gestito.
-- Default campionamento per effort: `Runtime/Generation/FamilySamplingDefaults.swift:27–33`.
 
 ## Dove Qwen4 deve entrare (riepilogo)
-- Passo 2 (fatto, 3a54a92): `family(of:)`, rami `.qwen4Moe` di `loadTokenizer`
-  e `promptRenderer`, `Qwen4ConversationPromptRenderer` + adattatore decoder
-  in `Runtime/Generation/`, ID passato nei due loop; D7 coperto dai
-  meccanismi generici.
-- Passo 3 (fatto, fce0e96): campo `reasoningEffort` (String sul wire) in
-  `DecodeGenerationRequest` → `DecodeServiceInferenceClient` → `Entry`
-  (parse fail-closed) → `AppGenerationRequest`; picker effort in
-  InspectorView per `.qwen4`; chiave `reasoningEffortQwen4` salvata;
-  `turnRenderer` selezionato dall'effort. Non fatto (scelta documentata):
-  la lega effort→default di campionamento.
-- Passo 4: verifica che history/continuabilità usino il `modelID` Qwen4
-  (`mlx-community/Qwen4-35B-A3B-4bit-text`) via
-  `ConversationContinuability.evaluate` keyed su `modelID` e
-  `AppModelVariant.variant(forRepoID:)` (meccanismo generico, git per il
-  resto invariato); controllare anche il campo `thinking: String?` di
-  `ConversationRecord.swift:196` (init :222): come oggi viene scritto per
-  Qwen3.6 e se il ragionamento Qwen4 deve follow-lo stesso percorso. Test.
+- Passi 2 (3a54a92) e 3 (fce0e96), fatti: vedi le sezioni sopra e il report
+  per i dettagli (renderer/adattatore in `Runtime/Generation/`, campo
+  `reasoningEffort` sul wire e pickers/impostazioni per `.qwen4`). Non fatto
+  (scelta documentata): la lega effort→default di campionamento.
+- Passo 4 (fatto, 43797a6): nessun codice cambiato, meccanismo già generico
+  (vedi «Cronologia e variante» sopra). Test:
+  `CrossFamilyHistoryContinuabilityTests` esteso (identità + 6 coppie).
+- Passo 5: suite completa con `bg.sh start S28-full Scripts/test.sh` +
+  `bg.sh wait S28-full`; Ruby con `LC_ALL=en_US.UTF-8`:
+  `check_swiftui_macros.rb --self-test` e `swift_macro_probe_test.rb`;
+  `Scripts/build_app.sh`; controllo 2.3; report: prove manuali per l'utente
+  (chat multi-turno, effort off/low/high/xhigh, cronologia). Fallimenti
+  attesi, solo da elencare (environmentali/baseline): i 4 di S1 (locale) più
+  `sectionsAreOrderedNewestFirstWithinAndBetween` tra mezzanotte e le 01:00
+  locali («earlier = now−1h» cade sul giorno prima).
