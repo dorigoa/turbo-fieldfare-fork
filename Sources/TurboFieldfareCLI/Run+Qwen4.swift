@@ -101,6 +101,26 @@ func runQwen4Family(args: Args,
         let scratch = try RawCompletionScratch(context: context,
                                                vocab: model.config.vocabSize)
 
+        // The S12 decoder splits the chat stream (D11): reasoning never
+        // reaches stdout; it streams to stderr through the callback. The CLI
+        // has no tool surface and the Qwen4 decoder has no tool filter of its
+        // own, so a `.toolCall` event is a closed failure here — the way the
+        // Qwen3.6 branch's empty `allowedTools` fails a call at parse time.
+        // Chat mode only — a raw prompt has no think frame to split.
+        let decoder = chatMode ? Qwen4AssistantDecoder(tokenizer: tokenizer) : nil
+        if let decoder {
+            let reasoningSink = QwenReasoningSink(stderr: stderr)
+            decoder.onReasoning = { text in reasoningSink.write(text) }
+            // The generation prompt's THINK — and the pre-filled /THINK at
+            // effort `off` — were prefilled, not generated: seed the decoder
+            // with them so it starts in the state the frame left it in.
+            _ = try decoder.consume(tokenID: tokenizer.thinkID, delta: "")
+            if effort == .off {
+                _ = try decoder.consume(tokenID: tokenizer.thinkEndID, delta: "")
+            }
+        }
+        var decoderError: (any Error)?
+
         let stats = try await runRawCompletion(
             producer: runner,
             tokenizer: chatTokenizer,
@@ -109,16 +129,68 @@ func runQwen4Family(args: Args,
             config: config,
             context: context,
             scratch: scratch,
-            prefillConfig: runtime.prefillConfig) { progress in
+            prefillConfig: runtime.prefillConfig,
+            shouldStop: { decoderError != nil }) { progress in
                 switch progress {
                 case .prefill:
                     break
-                case .token(_, _, let delta):
-                    if !delta.isEmpty { stdout.write(Data(delta.utf8)) }
+                case .token(_, let tokenID, let delta):
+                    // No `!delta.isEmpty` guard: the Qwen4 decoder is
+                    // token-ID driven, and a control token normally carries
+                    // an empty delta while still changing the state.
+                    guard decoderError == nil else { break }
+                    if let decoder {
+                        do {
+                            for event in try decoder.consume(tokenID: tokenID,
+                                                             delta: delta) {
+                                switch event {
+                                case .content(let text):
+                                    if !text.isEmpty {
+                                        stdout.write(Data(text.utf8))
+                                    }
+                                case .toolCall:
+                                    decoderError = Qwen4ToolCallRefused()
+                                }
+                            }
+                        } catch {
+                            decoderError = error
+                        }
+                    } else if !delta.isEmpty {
+                        stdout.write(Data(delta.utf8))
+                    }
                 case .tail(let tail):
-                    stdout.write(Data(tail.utf8))
+                    guard decoderError == nil else { break }
+                    if let decoder {
+                        do {
+                            // The detokenizer's held remainder is the last
+                            // fragment of the stream and no token carries it,
+                            // so a non-control sentinel routes it by the state
+                            // in effect; the finish flush is after it, in that
+                            // order, and throws on an open frame.
+                            var events = try decoder.consume(
+                                tokenID: qwen4TailSentinelTokenID, delta: tail)
+                            events += try decoder.finish()
+                            for event in events {
+                                switch event {
+                                case .content(let text):
+                                    if !text.isEmpty {
+                                        stdout.write(Data(text.utf8))
+                                    }
+                                case .toolCall:
+                                    decoderError = Qwen4ToolCallRefused()
+                                }
+                            }
+                        } catch {
+                            decoderError = error
+                        }
+                    } else {
+                        stdout.write(Data(tail.utf8))
+                    }
                 }
             }
+        if let error = decoderError {
+            return errored(stderr, "\(error)", 1)
+        }
 
         if !args.quiet {
             // The loaded model's own record, not the pre-load read: the
@@ -178,6 +250,18 @@ func qwen4GenerationConfig(args: Args,
         seed: args.seed,
         stopStrings: args.stops,
         extraStopTokens: [])
+}
+
+/// The detokenizer's flush tail carries no token ID. The Qwen4 decoder keys
+/// its channel state off control IDs, and no control ID is negative, so
+/// `-1` routes the tail text by the state in effect without touching it.
+let qwen4TailSentinelTokenID: Int32 = -1
+
+/// The CLI has no tool surface: a tool-call block the model emits anyway is
+/// a closed failure, the way the Qwen3.6 branch's empty `allowedTools` fails
+/// a call at parse time.
+struct Qwen4ToolCallRefused: Error, CustomStringConvertible {
+    var description: String { "tool call output is not available for this CLI" }
 }
 
 /// The CLI's parsed messages in the S11 Qwen4 chat shape. The CLI's message
