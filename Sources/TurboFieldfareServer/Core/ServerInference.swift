@@ -48,6 +48,14 @@ enum StructuredOutputFailureKind: String, Equatable, Sendable {
     case orphanToolResponse = "orphan_tool_response"
 }
 
+/// A Qwen4 tool call to a function the request did not declare. The S12
+/// decoder has no tool filter of its own, so the session enforces the
+/// request's `tools` and raises this: the request fails instead of the call
+/// reaching the client, the way the Qwen3.6 decoder's `allowedTools` does.
+struct Qwen4UndeclaredToolCall: Error, Equatable, Sendable {
+    let name: String
+}
+
 enum StructuredOutputFailureCause: String, Equatable, Sendable {
     case malformed
     case unknownTool = "unknown_tool"
@@ -56,6 +64,9 @@ enum StructuredOutputFailureCause: String, Equatable, Sendable {
     case none
 
     static func classify(_ error: Error) -> Self {
+        if error is Qwen4UndeclaredToolCall {
+            return .unknownTool
+        }
         guard let parserError = error as? GemmaToolCallParserError else {
             return .unexpected
         }
@@ -1214,6 +1225,29 @@ public actor ServerModelSession: ServerInferenceBackend {
                 allowedTools: Set(request.tools.map(\.name)),
                 insideReasoning: request.enableThinking)
             : nil
+        // Qwen4's decoder is token-ID driven (S12): the generation prompt's
+        // THINK — and the pre-filled /THINK at effort `off` — were emitted
+        // by the prefill, so the decoder is seeded with them and starts in
+        // the state the frame left it in (the CLI's seed, S25). Reasoning
+        // surfaces through `onReasoning`, which the server leaves unset:
+        // like Qwen3.6, there is no channel for it. The decoder has no tool
+        // filter of its own, so the request's declared tools are enforced
+        // in the event handler below: a call to an undeclared tool fails
+        // the request instead of reaching the client, the way Qwen3.6's
+        // `allowedTools` does.
+        let qwen4Decoder: Qwen4AssistantDecoder?
+        if family == .qwen4Moe {
+            let tokenizer = try qwen4ChatTokenizer
+            let decoder = Qwen4AssistantDecoder(tokenizer: tokenizer)
+            _ = try decoder.consume(tokenID: tokenizer.thinkID, delta: "")
+            if request.qwen4ReasoningEffort == .off {
+                _ = try decoder.consume(tokenID: tokenizer.thinkEndID, delta: "")
+            }
+            qwen4Decoder = decoder
+        } else {
+            qwen4Decoder = nil
+        }
+        let declaredToolNames = Set(request.tools.map(\.name))
         var stopMatcher = StreamingStopMatcher(stops: request.generationConfig.stopStrings)
         var content = ""
         var calls: [ParsedToolCall] = []
@@ -1252,6 +1286,18 @@ public actor ServerModelSession: ServerInferenceBackend {
                                 }
                                 if stopMatcher.isStopped { shouldStop = true }
                             case .toolCall(let call):
+                                // The Qwen4 decoder has no tool filter of
+                                // its own: the request's declared tools are
+                                // enforced here, so a call to an undeclared
+                                // tool fails the request instead of reaching
+                                // the client (the Qwen3.6 decoder's
+                                // `allowedTools`, at the session level).
+                                if qwen4Decoder != nil,
+                                   !declaredToolNames.contains(call.name) {
+                                    decodingError = Qwen4UndeclaredToolCall(name: call.name)
+                                    shouldStop = true
+                                    return
+                                }
                                 calls.append(call)
                                 onEvent(.toolCall(call))
                             }
@@ -1267,6 +1313,12 @@ public actor ServerModelSession: ServerInferenceBackend {
                             events = try gemmaDecoder.consume(tokenID: tokenID, delta: delta)
                         } else if let qwenDecoder {
                             events = try qwenDecoder.consume(delta)
+                        } else if let qwen4Decoder {
+                            // No `!delta.isEmpty` guard: the Qwen4 decoder
+                            // is token-ID driven, and a control token
+                            // normally carries an empty delta while still
+                            // changing the state (S25).
+                            events = try qwen4Decoder.consume(tokenID: tokenID, delta: delta)
                         } else {
                             events = delta.isEmpty ? [] : [StructuredAssistantEvent.content(delta)]
                         }
@@ -1283,6 +1335,15 @@ public actor ServerModelSession: ServerInferenceBackend {
                             events = try gemmaDecoder.consumeTail(text)
                         } else if let qwenDecoder {
                             events = text.isEmpty ? [] : try qwenDecoder.consume(text)
+                        } else if let qwen4Decoder {
+                            // The Qwen4 decoder keys its channel state off
+                            // control IDs; the sentinel (no control ID is
+                            // negative) routes the tail by the state in
+                            // effect without touching it (S25).
+                            events = text.isEmpty ? []
+                                : try qwen4Decoder.consume(
+                                    tokenID: ServerQwen4Chat.tailSentinelTokenID,
+                                    delta: text)
                         } else {
                             events = text.isEmpty ? [] : [StructuredAssistantEvent.content(text)]
                         }
@@ -1298,13 +1359,17 @@ public actor ServerModelSession: ServerInferenceBackend {
             cause: StructuredOutputFailureCause
         ) throws -> StructuredOutputFailure {
             // The diagnostics name the boundary tokens of the family that
-            // actually ran: both tokenizers carry the four marker IDs under
-            // the same names, so the field shape is shared and only the
-            // values are the family's own.
+            // actually ran: both Qwen tokenizers carry the tool-call marker
+            // IDs under the same names, so the field shape is shared and
+            // only the values are the family's own. Qwen4 has no
+            // tool-response markers at all: `-1` says so.
             let markers: (start: Int32, end: Int32, response: Int32, responseEnd: Int32)
             if let qwenTokenizer {
                 markers = (qwenTokenizer.toolCallStartID, qwenTokenizer.toolCallEndID,
                            qwenTokenizer.toolResponseID, qwenTokenizer.toolResponseEndID)
+            } else if let qwen4Tokenizer {
+                markers = (qwen4Tokenizer.toolCallStartID, qwen4Tokenizer.toolCallEndID,
+                           -1, -1)
             } else {
                 let tokenizer = try gemmaTokenizer
                 markers = (tokenizer.toolCallStartID, tokenizer.toolCallEndID,
@@ -1356,6 +1421,11 @@ public actor ServerModelSession: ServerInferenceBackend {
                     }
                 }
             }
+            // The Qwen4 decoder's finish is also the last word of the
+            // stream, after the tail fragment: it returns no events (every
+            // delta was already routed by token ID) but throws when
+            // reasoning or a tool call is still open (S25).
+            _ = try qwen4Decoder?.finish()
         } catch {
             throw try structuredFailure(
                 kind: .decoderFinish,
@@ -1439,12 +1509,20 @@ public actor ServerModelSession: ServerInferenceBackend {
                 promptIDs = tokenizer.encode(rendered, addBOS: false)
             }
         case .qwen4Moe:
-            // S3 fail-closed branch: the Qwen4 chat format arrives with
-            // S11 and S26; this build never renders a Qwen4 prompt.
-            throw ServerRequestError.invalid(
-                message: "Qwen4 support is not available in this build yet",
-                param: "model",
-                code: "model_not_supported")
+            // S26: `Qwen4ChatFormat` renders the whole conversation, tool
+            // schemas included, so tools reach the model as rendered text
+            // and need no template of their own. The generation prompt is
+            // appended (the server generates), and the effort frame follows
+            // the validated request (D11): the resolved effort is already
+            // on it, so the options carry no `enable_thinking` to resolve.
+            let tokenizer = try qwen4ChatTokenizer
+            promptIDs = try Qwen4ChatFormat(tokenizer: tokenizer).encode(
+                messages: try ServerQwen4Chat.messages(request.messages),
+                tools: request.tools.map(ServerQwen4Chat.toolSpec),
+                options: Qwen4ChatOptions(
+                    addGenerationPrompt: true,
+                    reasoningEffort: request.qwen4ReasoningEffort,
+                    preserveThinking: request.preserveThinking))
         }
         guard promptIDs.count < maxContext else {
             throw ServerRequestError.invalid(
