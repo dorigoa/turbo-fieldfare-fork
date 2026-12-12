@@ -497,6 +497,27 @@ import TurboFieldfare
         #expect(model.topK == 20)
     }
 
+    /// S27, U4: Qwen4 opens on its own family's defaults — the same figures
+    /// Qwen3.6 has carried, per the checkpoint's `generation_config.json` —
+    /// and a change made on Qwen4 stays with it, under its own keys.
+    @MainActor @Test func theQwen4VariantOpensWithItsFamilySampling() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try MacAppSettingsFileStore.save(MacAppSettings(modelVariant: .qwen4),
+                                         at: AppDataLocation.settingsURL(in: root))
+        let model = makeModel(root: root, client: MockLifecycleInferenceClient(), host: sixteenGigabyteHost)
+        #expect(model.modelVariant == .qwen4)
+        #expect(model.temperature == 1.0)
+        #expect(model.topK == 20)
+        #expect(model.topP == 0.95)
+
+        model.temperature = 0.7
+        await model.setModelVariant(.int4)
+        #expect(model.temperature == 0.2)
+        await model.setModelVariant(.qwen4)
+        #expect(model.temperature == 0.7, "the Qwen4 edit was lost over the switch")
+    }
+
     /// A sampling the user changed stays with the family it was changed on,
     /// under that family's keys: the untouched family keeps answering with its
     /// defaults, and a save keeps both records apart.

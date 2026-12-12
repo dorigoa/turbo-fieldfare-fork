@@ -83,11 +83,42 @@ extension SupportedModelVariant {
         case .int4, .int8:
             AppSamplingValues(temperature: 0.2, topKEnabled: true, topK: 64,
                               topPEnabled: true, topP: 0.95)
-        case .qwen36, .qwen4:
-            // Qwen4 borrows Qwen3.6's family sampling provisionally; U4 and
-            // D14 give it its own per-effort defaults in S27.
+        case .qwen36:
             AppSamplingValues(temperature: 1.0, topKEnabled: true, topK: 20,
                               topPEnabled: true, topP: 0.95)
+        case .qwen4:
+            // Qwen4's own defaults (U4, D14, S27) at the family's shipped
+            // effort: the same numbers the runtime's `FamilySampling` branch
+            // answers for Qwen4 with reasoning, pinned to it test by test.
+            // The app carries Doubles because the sliders and the saved
+            // keys do; the runtime's branch carries Floats for the
+            // generation config.
+            AppSamplingValues(temperature: 1.0, topKEnabled: true, topK: 20,
+                              topPEnabled: true, topP: 0.95)
+        }
+    }
+
+    /// The sampling this variant ships with for one Qwen4 reasoning effort
+    /// (U4, D14, S27). Qwen4 with reasoning runs U4's
+    /// `generation_config.json` values — temperature 1.0, top-k 20, top-p
+    /// 0.95; with effort `off`, the model card's 0.7 / 20 / 0.80. The
+    /// recommended `presence_penalty` 1.5 has no runtime knob: it stays
+    /// unapplied and documented (U4). Effort is a Qwen4 concept (D11); the
+    /// other variants answer with their own family defaults whatever the
+    /// effort. Top-k and top-p filtering ship on, as the Inspector's toggles
+    /// have always defaulted to.
+    public func defaultSampling(reasoningEffort: Qwen4ReasoningEffort) -> AppSamplingValues {
+        switch self {
+        case .int4, .int8, .qwen36:
+            return defaultSampling
+        case .qwen4:
+            switch reasoningEffort {
+            case .off:
+                return AppSamplingValues(temperature: 0.7, topKEnabled: true, topK: 20,
+                                         topPEnabled: true, topP: 0.80)
+            case .low, .high, .xhigh:
+                return defaultSampling
+            }
         }
     }
 

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TurboFieldfare
 @testable import TurboFieldfareAppCore
 
 /// S24, U4: sampling defaults per family. The Qwen keys are additive and
@@ -8,7 +9,7 @@ import Testing
 /// without moving anything in the Gemma keys that predate variants.
 @Suite struct MacAppSettingsSamplingTests {
 
-    @Test func theFamiliesCarryThePlannedDefaults() {
+    @Test func theFamiliesCarryThePlannedDefaults() throws {
         let qwen = AppModelVariant.qwen36.defaultSampling
         #expect(qwen.temperature == 1.0)
         #expect(qwen.topK == 20)
@@ -19,6 +20,38 @@ import Testing
         #expect(gemma.topK == 64)
         #expect(gemma.topP == 0.95)
         #expect(AppModelVariant.int8.defaultSampling == gemma)
+
+        // S27, U4 and D14: Qwen4 carries its own per-effort defaults — the
+        // checkpoint's `generation_config.json` values with reasoning, the
+        // model card's with effort `off`. The presence_penalty 1.5 U4
+        // recommends has no runtime knob and stays unapplied.
+        let qwen4 = AppModelVariant.qwen4.defaultSampling
+        #expect(qwen4.temperature == 1.0)
+        #expect(qwen4.topK == 20)
+        #expect(qwen4.topP == 0.95)
+        #expect(qwen4.topKEnabled && qwen4.topPEnabled)
+        let off = AppModelVariant.qwen4.defaultSampling(reasoningEffort: .off)
+        #expect(off.temperature == 0.7)
+        #expect(off.topK == 20)
+        #expect(off.topP == 0.80)
+        for effort in [Qwen4ReasoningEffort.low, .high, .xhigh] {
+            #expect(AppModelVariant.qwen4.defaultSampling(reasoningEffort: effort) == qwen4)
+        }
+        // Effort is a Qwen4 concept (D11); the other families answer with
+        // their own defaults whatever the effort.
+        #expect(AppModelVariant.qwen36.defaultSampling(reasoningEffort: .off) == qwen)
+        #expect(AppModelVariant.int4.defaultSampling(reasoningEffort: .off) == gemma)
+        // And Qwen4's figures are the runtime's family branch exactly, so the
+        // app and the CLI cannot drift apart (the app carries Doubles for the
+        // sliders, the runtime Floats for the generation config).
+        for effort in [Qwen4ReasoningEffort.off, .low, .high, .xhigh] {
+            let app = AppModelVariant.qwen4.defaultSampling(reasoningEffort: effort)
+            let runtime = try #require(FamilySampling.defaults(forFamily: .qwen4Moe,
+                                                               reasoningEffort: effort))
+            #expect(Float(app.temperature) == runtime.temperature)
+            #expect(app.topK == runtime.topK)
+            #expect(Float(app.topP) == runtime.topP)
+        }
     }
 
     /// A file written before the Qwen keys existed reads as it did, and the
