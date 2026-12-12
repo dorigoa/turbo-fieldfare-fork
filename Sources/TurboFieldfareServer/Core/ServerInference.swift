@@ -544,6 +544,10 @@ public actor ServerModelSession: ServerInferenceBackend {
     /// `requireGemmaTokenizer`, the family branch picks the tokenizer it needs.
     private let tokenizer: GFTokenizer?
     private let qwenTokenizer: QwenTokenizer?
+    /// Qwen4's tokenizer; nil for every other session (S26). Its paths (the
+    /// `Qwen4ChatFormat` render, the S12 decoder, the cache bridge) go
+    /// through `qwen4ChatTokenizer`, like the other families' accessors.
+    private let qwen4Tokenizer: Qwen4Tokenizer?
     /// The tokenizer the shared completion loop runs on, whichever family.
     /// Both families' tokenizers are Sendable structs; the intersection keeps
     /// the actor able to hand it to the nonisolated completion loop.
@@ -610,30 +614,50 @@ public actor ServerModelSession: ServerInferenceBackend {
             throw ServerModelSessionError.visionUnsupportedForQwen(
                 path: visionPackURL.path)
         }
-        let tokenizerFolder = family == .qwen35Moe
-            ? QwenTokenizer.tokenizerFolder(forModelDirectory: modelDirectory)
-            : GFTokenizer.tokenizerFolder(forModelDirectory: modelDirectory)
+        let tokenizerFolder: URL?
+        switch family {
+        case .gemma4:
+            tokenizerFolder = GFTokenizer.tokenizerFolder(
+                forModelDirectory: modelDirectory)
+        case .qwen35Moe:
+            tokenizerFolder = QwenTokenizer.tokenizerFolder(
+                forModelDirectory: modelDirectory)
+        case .qwen4Moe:
+            tokenizerFolder = Qwen4Tokenizer.tokenizerFolder(
+                forModelDirectory: modelDirectory)
+        }
         guard let tokenizerFolder else {
-            throw family == .qwen35Moe
-                ? QwenTokenizerError.missingTokenizerConfig
-                : GFTokenizerError.missingToolTemplate
+            switch family {
+            case .gemma4: throw GFTokenizerError.missingToolTemplate
+            case .qwen35Moe: throw QwenTokenizerError.missingTokenizerConfig
+            case .qwen4Moe: throw Qwen4TokenizerError.missingTokenizerConfig
+            }
         }
         let templateURL = tokenizerFolder.appendingPathComponent("chat_template.jinja")
-        guard FileManager.default.fileExists(atPath: templateURL.path) else {
-            if family == .qwen35Moe {
-                throw QwenTokenizerError.invalidChatTemplate(
-                    "chat_template.jinja is missing from the tokenizer folder")
+        // Qwen4 renders through `Qwen4ChatFormat`, not through Jinja: the
+        // template file ships with the pack for `/props` and the cache
+        // domain, but a missing one must not stop a text session (S26).
+        if family != .qwen4Moe {
+            guard FileManager.default.fileExists(atPath: templateURL.path) else {
+                if family == .qwen35Moe {
+                    throw QwenTokenizerError.invalidChatTemplate(
+                        "chat_template.jinja is missing from the tokenizer folder")
+                }
+                throw GFTokenizerError.missingToolTemplate
             }
-            throw GFTokenizerError.missingToolTemplate
         }
         let chatTokenizer: any ChatTokenizer & Sendable
-        if family == .qwen35Moe {
-            chatTokenizer = try await QwenTokenizer.load(from: tokenizerFolder)
-        } else {
+        switch family {
+        case .gemma4:
             chatTokenizer = try await GFTokenizer.load(from: tokenizerFolder)
+        case .qwen35Moe:
+            chatTokenizer = try await QwenTokenizer.load(from: tokenizerFolder)
+        case .qwen4Moe:
+            chatTokenizer = try await Qwen4Tokenizer.load(from: tokenizerFolder)
         }
         let tokenizer = chatTokenizer as? GFTokenizer
         let qwenTokenizer = chatTokenizer as? QwenTokenizer
+        let qwen4Tokenizer = chatTokenizer as? Qwen4Tokenizer
         let context = try MetalContext()
         let runtime = runtimeConfiguration
         let model = try Model.load(
@@ -658,7 +682,13 @@ public actor ServerModelSession: ServerInferenceBackend {
             maxContext: maxContext,
             runtimeConfiguration: runtime)
         let scratch = try RawCompletionScratch(context: context, vocab: model.config.vocabSize)
-        let templateDigest = SHA256.hash(data: try Data(contentsOf: templateURL))
+        // Qwen4 does not require the Jinja file (its renderer is
+        // `Qwen4ChatFormat`); when it is absent the digest of the empty
+        // data stands in, still stable for the cache domain.
+        let templateData = family == .qwen4Moe
+            ? ((try? Data(contentsOf: templateURL)) ?? Data())
+            : try Data(contentsOf: templateURL)
+        let templateDigest = SHA256.hash(data: templateData)
             .map { String(format: "%02x", $0) }
             .joined()
         let runtimeIdentity = Self.runtimeIdentityString(runtime: runtime)
@@ -724,6 +754,7 @@ public actor ServerModelSession: ServerInferenceBackend {
                                   model: model,
                                   tokenizer: tokenizer,
                                   qwenTokenizer: qwenTokenizer,
+                                  qwen4Tokenizer: qwen4Tokenizer,
                                   chatTokenizer: chatTokenizer,
                                   family: modelVariant.family,
                                   runner: runner,
@@ -758,6 +789,7 @@ public actor ServerModelSession: ServerInferenceBackend {
                  model: Model,
                  tokenizer: GFTokenizer?,
                  qwenTokenizer: QwenTokenizer?,
+                 qwen4Tokenizer: Qwen4Tokenizer?,
                  chatTokenizer: any ChatTokenizer & Sendable,
                  family: ModelFamily,
                  runner: any LanguageModelRunner,
@@ -774,6 +806,7 @@ public actor ServerModelSession: ServerInferenceBackend {
         self.model = model
         self.tokenizer = tokenizer
         self.qwenTokenizer = qwenTokenizer
+        self.qwen4Tokenizer = qwen4Tokenizer
         self.chatTokenizer = chatTokenizer
         self.family = family
         self.runner = runner
@@ -811,6 +844,19 @@ public actor ServerModelSession: ServerInferenceBackend {
                 throw ServerModelSessionError.qwenChatUnavailable
             }
             return qwenTokenizer
+        }
+    }
+
+    /// Qwen4's tokenizer, for the paths that exist only for Qwen4: the
+    /// `Qwen4ChatFormat` render, the S12 decoder, and the cache bridge. Like
+    /// the other accessors, reaching it from another family's path is a bug,
+    /// not a request outcome.
+    private var qwen4ChatTokenizer: Qwen4Tokenizer {
+        get throws {
+            guard let qwen4Tokenizer else {
+                throw ServerModelSessionError.qwenChatUnavailable
+            }
+            return qwen4Tokenizer
         }
     }
 
