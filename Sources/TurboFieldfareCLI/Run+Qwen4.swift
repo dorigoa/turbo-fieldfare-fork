@@ -24,20 +24,33 @@ func runQwen4Family(args: Args,
         guard let tokenizer = chatTokenizer as? Qwen4Tokenizer else {
             return errored(stderr, "tokenizer does not match the model family", 1)
         }
-        // The S11 Qwen4 chat format renders the conversation and appends the
-        // generation prompt; with no effort request the reference mapping
-        // resolves the default effort (D11: `high`). The reasoning-effort
-        // flags and the reasoning/content split arrive with the next steps
-        // of this section; until then a chat turn streams verbatim.
+        // D11: `--reasoning-effort` names the effort and `--no-thinking`
+        // means `off`; with neither, the format's reference mapping resolves
+        // the default (`high`). The parser has already refused the flag on
+        // other families and the pairing with `--reasoning-depth`.
+        var chatOptions = Qwen4ChatOptions(addGenerationPrompt: true)
+        if args.noThinking {
+            chatOptions.reasoningEffort = .off
+        } else if let effort = args.reasoningEffort {
+            chatOptions.reasoningEffort = effort
+        }
+        let effort = try chatOptions.resolvedEffort()
+
+        // The split only exists in chat mode, where the generation prompt
+        // carries the think frame; a raw prompt streams verbatim, the way
+        // the Qwen3.6 branch and the S8 golden do.
+        let chatMode: Bool
         var promptIds: [Int32]
         switch input {
         case .raw(let text):
+            chatMode = false
             // Qwen has no BOS token; `encode` ignores `addBOS` by design.
             promptIds = tokenizer.encode(text, addBOS: false)
         case .messages(let messages):
+            chatMode = true
             promptIds = try Qwen4ChatFormat(tokenizer: tokenizer).encode(
                 messages: try qwen4ChatMessages(messages),
-                options: Qwen4ChatOptions(addGenerationPrompt: true))
+                options: chatOptions)
         case .multimodal:
             return errored(stderr, "image input is not available for this model", 2)
         }
@@ -66,11 +79,13 @@ func runQwen4Family(args: Args,
         let runtime = try args.resolvedRuntimeConfiguration(
             forceLogitsHead: false, imagePrompt: false)
         // Before the model load: an invalid sampling combination is refused
-        // in milliseconds, the way the Qwen3.6 branch does. Until the
-        // effort flags land, an untouched knob takes the checkpoint's own
-        // value, which is the family default for a reasoning turn (U4).
+        // in milliseconds, the way the Qwen3.6 branch does. An untouched knob
+        // takes the family default for the resolved effort (U4, D14): 1.0/20/
+        // 0.95 with reasoning, 0.7/20/0.80 with effort `off`.
         let effectiveMaxNew = min(args.maxNew, args.maxContext - promptIds.count)
-        let config = try qwenGenerationConfig(args: args, maxNewTokens: effectiveMaxNew)
+        let config = try qwen4GenerationConfig(args: args,
+                                               effort: effort,
+                                               maxNewTokens: effectiveMaxNew)
 
         let context = try MetalContext()
         let model = try Model.load(
@@ -127,6 +142,42 @@ func runQwen4Family(args: Args,
     } catch {
         return errored(stderr, "\(error)", 1)
     }
+}
+
+/// The generation config for a Qwen4 run (S25, D11, U4): a sampling knob the
+/// user left untouched takes the family default for the resolved effort —
+/// `FamilySampling.defaults(forFamily: .qwen4Moe, reasoningEffort:)`; a knob
+/// the user set keeps their value.
+func qwen4GenerationConfig(args: Args,
+                           effort: Qwen4ReasoningEffort,
+                           maxNewTokens: Int) throws -> GenerationConfig {
+    guard let defaults = FamilySampling.defaults(forFamily: .qwen4Moe,
+                                                 reasoningEffort: effort) else {
+        // The resolver answers `nil` only for the families that keep their
+        // own handling; Qwen4 always has defaults. Unreachable, but a silent
+        // fallback would invent numbers the plan never fixed.
+        throw ArgsError.invalidValue(flag: "--reasoning-effort",
+                                     value: "no sampling defaults for \(effort.rawValue)")
+    }
+    let temperature = args.temperatureSet ? args.temperature : defaults.temperature
+    let topK = args.topKSet ? args.topK : defaults.topK
+    let topP = args.topPSet ? args.topP : defaults.topP
+    // The parse-level check only sees the raw flag values, where Gemma's
+    // defaults are what fill the gaps; this is the family-aware one.
+    guard !(temperature > 0 && topK == nil && topP.map({ $0 < 1 }) == true) else {
+        throw ArgsError.invalidValue(
+            flag: "--top-p",
+            value: "\(topP ?? 0) requires --top-k between 1 and 256")
+    }
+    return GenerationConfig(
+        maxNewTokens: maxNewTokens,
+        temperature: temperature,
+        topK: topK,
+        topP: topP,
+        repetitionPenalty: args.repetitionPenalty,
+        seed: args.seed,
+        stopStrings: args.stops,
+        extraStopTokens: [])
 }
 
 /// The CLI's parsed messages in the S11 Qwen4 chat shape. The CLI's message

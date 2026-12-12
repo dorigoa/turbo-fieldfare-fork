@@ -121,11 +121,14 @@ import TurboFieldfare
             "--expert-cache-policy", "--prefill", "--prefill-chunk-tokens",
             "--rdadvise", "--early-expert-read", "--help",
             "--chat-prompt", "--image", "--vision-pack", "--vision-residency",
-            "--no-thinking", "--reasoning-depth",
+            "--no-thinking", "--reasoning-depth", "--reasoning-effort",
         ]
         let words = Args.usage.split { $0.isWhitespace || $0 == "(" || $0 == ")" }
         let options = Set(words.map(String.init).filter { $0.hasPrefix("--") })
-        #expect(options == expected)
+        // Trailing punctuation of a sentence may attach to a flag name; only
+        // the bare names the help lists are compared.
+        let bare = Set(options.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:")) })
+        #expect(bare == expected)
     }
 
     @Test func runtimeOptionsReachTypedConfiguration() throws {

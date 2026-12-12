@@ -46,6 +46,12 @@ import TurboFieldfare
             ["weightBits": bits, "scheme": "affine", "scaleType": "BF16",
              "biasType": "BF16", "groupSize": 64]
         }
+        func write(_ root: [String: Any]) throws -> URL {
+            let data = try JSONSerialization.data(
+                withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: dir.appendingPathComponent("manifest.json"))
+            return dir
+        }
         let root: [String: Any] = [
             "magic": "GTURBO", "versionMajor": 1, "versionMinor": 0,
             "flags": ["streamingPresent": true, "turboQuantKV": false,
@@ -56,6 +62,69 @@ import TurboFieldfare
             "arch": arch,
             "quant": [
                 "embedding": slot(4), "attention": slot(4), "router": slot(8),
+                "sharedExpert": slot(4), "routedExpert": slot(4),
+            ],
+            "files": [
+                "model_weights.bin": ["size": 1024, "sha256": zeroSHA],
+                "packed_experts/layout.json": ["size": 1024, "sha256": zeroSHA],
+            ],
+            "expertsPerLayer": 256,
+            "numLayers": 40,
+            "expertStride": 16_384,
+        ]
+        return try write(root)
+    }
+
+    /// A manifest-only directory for the Qwen4 family (S25): the same
+    /// pinned Qwen4 geometry the routing tests use, with the `qwen4` block
+    /// of C4 in place of the Qwen3.6 one. The router slot is 4 bits: the
+    /// `qwen4Affine4` profile of C5, the only pair the Qwen4 family gate
+    /// accepts.
+    private static func writeQwen4ManifestDirectory() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cli-qwen4-manifest-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: dir.appendingPathComponent("packed_experts"),
+            withIntermediateDirectories: true)
+
+        let arch: [String: Any] = [
+            "hiddenSize": 2048, "ffnIntermediate": 512, "moeIntermediateSize": 512,
+            "numHeads": 16, "numKVHeads": 2, "numFullKVHeads": 2,
+            "headDim": 256, "fullHeadDim": 256, "vocabSize": 248_320,
+            "slidingWindow": 0, "finalLogitSoftcap": 0,
+            "ropeTheta": 10_000_000, "fullRopeTheta": 10_000_000,
+            "partialRotaryFactor": 0.25, "numLayers": 40,
+            "numExperts": 256, "topKExperts": 8,
+            "tieWordEmbeddings": false, "attentionKEqV": false,
+            "hiddenActivation": "silu",
+            "fullAttentionLayerMask": (0..<40).map { $0 % 4 == 3 ? 1 : 0 },
+        ]
+        let qwen4: [String: Any] = [
+            "linearNumKeyHeads": 16, "linearNumValueHeads": 32,
+            "linearKeyHeadDim": 128, "linearValueHeadDim": 128,
+            "linearConvKernel": 4, "rmsNormEps": 1e-6,
+            "normWeightsShifted": true, "deltaNetGate": "sigmoid",
+            "routerDType": "bf16", "hcCount": 4, "hcLowRank": 256,
+            "indexerHeads": 4, "indexerHeadDim": 128, "indexerBudget": 2048,
+            "indexerCompressRatio": 4, "pleLayer": 1, "ngramSize": 3,
+            "ngramHeads": 16, "pleConvKernel": 4, "pleConvDilation": 3,
+            "maxPositionEmbeddings": 1_048_576,
+        ]
+        func slot(_ bits: Int) -> [String: Any] {
+            ["weightBits": bits, "scheme": "affine", "scaleType": "BF16",
+             "biasType": "BF16", "groupSize": 64]
+        }
+        let root: [String: Any] = [
+            "magic": "GTURBO", "versionMajor": 1, "versionMinor": 0,
+            "flags": ["streamingPresent": true, "turboQuantKV": false,
+                      "aneSharedExpert": false],
+            "modelID": "mlx-community/Qwen4-35B-A3B-4bit-text",
+            "modelFamily": "qwen4_moe",
+            "qwen4": qwen4,
+            "arch": arch,
+            "quant": [
+                "embedding": slot(4), "attention": slot(4), "router": slot(4),
                 "sharedExpert": slot(4), "routedExpert": slot(4),
             ],
             "files": [
@@ -165,13 +234,16 @@ import TurboFieldfare
     }
 
     /// Reasoning depth (D11): the depth parses to a level, and its absence is the unbounded run
-    /// this CLI has always done.
+    /// this CLI has always done. The flag belongs to Qwen3.6, so the parse
+    /// needs a Qwen3.6 manifest directory (S25's family gate reads it).
     @Test func reasoningDepthParsesToALevelAndDefaultsToUnbounded() throws {
-        let plain = try Args.parse(["--model", "m.gturbo", "--chat-prompt", "hi"])
+        let directory = try Self.writeQwenManifestDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let plain = try Args.parse(["--model", directory.path, "--chat-prompt", "hi"])
         #expect(plain.reasoningDepth == nil)
         for depth in ReasoningDepth.allCases {
             let args = try Args.parse([
-                "--model", "m.gturbo", "--chat-prompt", "hi",
+                "--model", directory.path, "--chat-prompt", "hi",
                 "--reasoning-depth", depth.rawValue,
             ])
             #expect(args.reasoningDepth == depth)
@@ -233,6 +305,126 @@ import TurboFieldfare
         let kept = try qwenGenerationConfig(args: mine, maxNewTokens: 8)
         #expect(kept.temperature == 0)
         #expect(kept.topK == 20)   // untouched: still the checkpoint's
+        #expect(kept.topP == 1.0)  // set by the user: theirs
+    }
+
+    // MARK: - S25 step 2: the reasoning-effort flag
+
+    /// D11: `--reasoning-effort` parses to a Qwen4 effort level and its
+    /// absence leaves the format's reference mapping in charge (default
+    /// `high`); `--no-thinking` stays the `off` request.
+    @Test func reasoningEffortParsesToALevelAndDefaultsToAbsent() throws {
+        let directory = try Self.writeQwen4ManifestDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let plain = try Args.parse(["--model", directory.path, "--chat-prompt", "hi"])
+        #expect(plain.reasoningEffort == nil)
+        #expect(!plain.noThinking)
+        for effort in Qwen4ReasoningEffort.allCases {
+            let args = try Args.parse([
+                "--model", directory.path, "--chat-prompt", "hi",
+                "--reasoning-effort", effort.rawValue,
+            ])
+            #expect(args.reasoningEffort == effort)
+        }
+    }
+
+    /// An unknown effort name is refused by the flag itself, before any
+    /// family reading.
+    @Test func reasoningEffortRefusesAValueThatIsNotALevel() {
+        #expect(throws: ArgsError.invalidValue(flag: "--reasoning-effort", value: "medium")) {
+            _ = try Args.parse([
+                "--model", "m.gturbo", "--chat-prompt", "hi",
+                "--reasoning-effort", "medium",
+            ])
+        }
+    }
+
+    /// The family gate (S25, D11): the manifest is a few kilobytes, so the
+    /// flag is refused before any model load on every family but Qwen4, and
+    /// `--reasoning-depth` on every family but Qwen3.6. A directory that
+    /// names no family answers the Gemma fallback here, the same one the
+    /// ceiling check uses; the load refuses it with its own precise reason.
+    @Test func reasoningEffortIsRefusedOnOtherFamilies() throws {
+        let qwen4 = try Self.writeQwen4ManifestDirectory()
+        let qwen36 = try Self.writeQwenManifestDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: qwen4)
+            try? FileManager.default.removeItem(at: qwen36)
+        }
+        // Qwen4 takes the flag; the Qwen3.6 pack refuses it.
+        _ = try Args.parse([
+            "--model", qwen4.path, "--chat-prompt", "hi",
+            "--reasoning-effort", "high",
+        ])
+        #expect(throws: ArgsError.self) {
+            _ = try Args.parse([
+                "--model", qwen36.path, "--chat-prompt", "hi",
+                "--reasoning-effort", "high",
+            ])
+        }
+        #expect(throws: ArgsError.self) {
+            _ = try Args.parse([
+                "--model", "m.gturbo", "--chat-prompt", "hi",
+                "--reasoning-effort", "high",
+            ])
+        }
+        // The mirror gate: `--reasoning-depth` is Qwen3.6-only.
+        _ = try Args.parse([
+            "--model", qwen36.path, "--chat-prompt", "hi",
+            "--reasoning-depth", "low",
+        ])
+        #expect(throws: ArgsError.self) {
+            _ = try Args.parse([
+                "--model", qwen4.path, "--chat-prompt", "hi",
+                "--reasoning-depth", "low",
+            ])
+        }
+    }
+
+    /// A native effort and a token depth bound the same reasoning by two
+    /// measures that cannot be reconciled: refused together. Qwen4 refuses
+    /// `--reasoning-depth` on its own family gate first, so the exclusive
+    /// check is proven on the Qwen3.6 directory, where the depth parses.
+    @Test func reasoningEffortAndReasoningDepthAreMutuallyExclusive() throws {
+        let qwen36 = try Self.writeQwenManifestDirectory()
+        defer { try? FileManager.default.removeItem(at: qwen36) }
+        #expect(throws: ArgsError.mutuallyExclusive("--reasoning-effort", "--reasoning-depth")) {
+            _ = try Args.parse([
+                "--model", qwen36.path, "--chat-prompt", "hi",
+                "--reasoning-effort", "high", "--reasoning-depth", "low",
+            ])
+        }
+    }
+
+    /// D11/U4: the generation config fills an untouched knob with the family
+    /// default for the resolved effort — 1.0/20/0.95 with reasoning,
+    /// 0.7/20/0.80 with `off` — and a knob the user set keeps their value.
+    @Test func qwen4SamplingDefaultsFollowTheResolvedEffort() throws {
+        let arguments = Args(model: "q4.gturbo", prompt: "hi")
+        for effort in [Qwen4ReasoningEffort.low, .high, .xhigh] {
+            let config = try qwen4GenerationConfig(args: arguments,
+                                                   effort: effort,
+                                                   maxNewTokens: 32)
+            #expect(config.maxNewTokens == 32)
+            #expect(config.temperature == 1.0)
+            #expect(config.topK == 20)
+            #expect(config.topP == 0.95)
+        }
+        let off = try qwen4GenerationConfig(args: arguments,
+                                            effort: .off,
+                                            maxNewTokens: 32)
+        #expect(off.temperature == 0.7)
+        #expect(off.topK == 20)
+        #expect(off.topP == 0.80)
+
+        let mine = Args(model: "q4.gturbo", prompt: "hi",
+                        temperature: 0.3, topP: 1.0,
+                        temperatureSet: true, topPSet: true)
+        let kept = try qwen4GenerationConfig(args: mine,
+                                             effort: .high,
+                                             maxNewTokens: 8)
+        #expect(kept.temperature == 0.3)
+        #expect(kept.topK == 20)   // untouched: still the family default
         #expect(kept.topP == 1.0)  // set by the user: theirs
     }
 
