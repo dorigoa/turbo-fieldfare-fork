@@ -75,6 +75,11 @@ struct MacAppSettings: Codable, Equatable, Sendable {
     /// How deeply Qwen4 may reason before it answers (D11, S27), stored under
     /// the same rules as the Qwen3.6 key above.
     var reasoningDepthQwen4: AppReasoningDepth?
+    /// Qwen4's native reasoning effort (D11, S28 step 3), stored as its raw
+    /// name under the same rules as the depth key above: absent means the
+    /// user never moved it from the family default (`high`). The other
+    /// families' thinking control is not the effort, so they have no key.
+    var reasoningEffortQwen4: String?
 
     private enum CodingKeys: String, CodingKey {
         case version
@@ -115,6 +120,7 @@ struct MacAppSettings: Codable, Equatable, Sendable {
         case thinkingEnabledQwen4
         case reasoningDepthQwen36
         case reasoningDepthQwen4
+        case reasoningEffortQwen4
     }
 
     init(version: Int = currentVersion,
@@ -154,7 +160,8 @@ struct MacAppSettings: Codable, Equatable, Sendable {
          thinkingEnabledQwen36: Bool? = nil,
          thinkingEnabledQwen4: Bool? = nil,
          reasoningDepthQwen36: AppReasoningDepth? = nil,
-         reasoningDepthQwen4: AppReasoningDepth? = nil) {
+         reasoningDepthQwen4: AppReasoningDepth? = nil,
+         reasoningEffortQwen4: String? = nil) {
         self.version = version
         self.selectedModelPath = selectedModelPath
         self.migratedHistorySources = migratedHistorySources
@@ -193,6 +200,7 @@ struct MacAppSettings: Codable, Equatable, Sendable {
         self.thinkingEnabledQwen4 = thinkingEnabledQwen4
         self.reasoningDepthQwen36 = reasoningDepthQwen36
         self.reasoningDepthQwen4 = reasoningDepthQwen4
+        self.reasoningEffortQwen4 = reasoningEffortQwen4
     }
 
     init(from decoder: Decoder) throws {
@@ -291,6 +299,13 @@ struct MacAppSettings: Codable, Equatable, Sendable {
         if container.contains(.reasoningDepthQwen4) {
             reasoningDepthQwen4 = try? container.decodeIfPresent(
                 AppReasoningDepth.self, forKey: .reasoningDepthQwen4)
+        }
+        // An effort name this build does not know — written by a newer one —
+        // reads as absence, which is the family default, on the same terms as
+        // the depth keys above.
+        if container.contains(.reasoningEffortQwen4) {
+            reasoningEffortQwen4 = try container.decodeIfPresent(
+                String.self, forKey: .reasoningEffortQwen4)
         }
     }
 
@@ -405,6 +420,30 @@ struct MacAppSettings: Codable, Equatable, Sendable {
             reasoningDepthQwen36 = depth == AppReasoningDepth.familyDefault ? nil : depth
         case .qwen4:
             reasoningDepthQwen4 = depth == AppReasoningDepth.familyDefault ? nil : depth
+        }
+    }
+
+    /// Qwen4's native reasoning effort (D11, S28 step 3). Only Qwen4 has one;
+    /// the other families answer the family default, which no control of
+    /// theirs reads. An unreadable name reads as absence — the default — on
+    /// the same terms as the depth keys.
+    func reasoningEffort(for variant: SupportedModelVariant) -> Qwen4ReasoningEffort {
+        switch variant {
+        case .int4, .int8, .qwen36: .high
+        case .qwen4:
+            reasoningEffortQwen4.flatMap(Qwen4ReasoningEffort.init(rawValue:)) ?? .high
+        }
+    }
+
+    /// Stores Qwen4's effort. The family default is remembered as absence, so
+    /// an install left as it ships keeps following a later change of that
+    /// default — the same rule as the depth key above.
+    mutating func setReasoningEffort(_ effort: Qwen4ReasoningEffort,
+                                     for variant: SupportedModelVariant) {
+        switch variant {
+        case .int4, .int8, .qwen36: break
+        case .qwen4:
+            reasoningEffortQwen4 = effort == .high ? nil : effort.rawValue
         }
     }
 

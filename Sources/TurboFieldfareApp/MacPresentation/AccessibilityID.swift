@@ -114,6 +114,7 @@ public enum AccessibilityID: String, CaseIterable, Sendable {
     case inspectorTopPValue = "inspector.topP.value"
     case inspectorThinking = "inspector.thinking"
     case inspectorReasoningDepth = "inspector.reasoningDepth"
+    case inspectorReasoningEffort = "inspector.reasoningEffort"
     case inspectorPrefill = "inspector.prefill"
     case inspectorExpertPrefetch = "inspector.expertPrefetch"
     case inspectorRDAdvise = "inspector.rdadvise"

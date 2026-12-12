@@ -135,6 +135,15 @@ public final class AppModel {
     /// family without a thinking frame shows no control and sends no budget,
     /// so what reaches Gemma never changes.
     public var reasoningDepth: AppReasoningDepth = AppReasoningDepth.familyDefault
+    /// Qwen4's native reasoning effort on screen (D11, S28 step 3). Qwen4's
+    /// thinking control is the effort itself, not the Bool the other reasoning
+    /// family has, so only Qwen4 shows it and the value only moves while
+    /// Qwen4 is the variant on screen; a switch parks it in
+    /// `savedQwen4ReasoningEffort` and brings it back on the way to Qwen4.
+    public var qwen4ReasoningEffort: Qwen4ReasoningEffort = .high
+    /// Qwen4's effort as the last switch left it — the one slot a single
+    /// family's control needs.
+    private var savedQwen4ReasoningEffort: Qwen4ReasoningEffort = .high
     public private(set) var newlineShortcut: AppNewlineShortcut = .return
     public private(set) var showPromptExamples: Bool = true
     public private(set) var textSize: AppTextSize = .standard
@@ -401,6 +410,9 @@ public final class AppModel {
         self.savedReasoningDepth = savedReasoningDepth
         self.reasoningDepth = savedReasoningDepth[Self.samplingKey(for: variant)]
             ?? AppReasoningDepth.familyDefault
+        // Qwen4's effort is one family's control: read its saved choice, the
+        // same absence-means-default rule as the depth above.
+        self.qwen4ReasoningEffort = settings.reasoningEffort(for: .qwen4)
         self.newlineShortcut = settings.newlineShortcut
         self.showPromptExamples = settings.showPromptExamples
         self.textSize = settings.textSize
@@ -1287,6 +1299,10 @@ public final class AppModel {
         savedReasoningDepth[Self.samplingKey(for: modelVariant)] = reasoningDepth
         reasoningDepth = savedReasoningDepth[Self.samplingKey(for: variant)]
             ?? AppReasoningDepth.familyDefault
+        // The effort is Qwen4's alone: park the screen value and bring Qwen4's
+        // saved one back when the switch lands on it.
+        savedQwen4ReasoningEffort = qwen4ReasoningEffort
+        qwen4ReasoningEffort = variant == .qwen4 ? savedQwen4ReasoningEffort : .high
         modelVariant = variant
         installer = installerFactory(variant)
         // Admission moves with the variant: a context the old one could back
@@ -1588,6 +1604,14 @@ public final class AppModel {
     /// configurable before the load as well as after.
     public var isThinkingControlAvailable: Bool {
         modelVariant == .qwen36
+    }
+
+    /// Whether the Inspector shows Qwen4's native reasoning effort picker
+    /// (D11, S28 step 3). Qwen4's thinking control is the effort, in place of
+    /// the switch the other reasoning family has; like that gate the family
+    /// decides, so the control is configurable before the load as well.
+    public var isReasoningEffortControlAvailable: Bool {
+        modelVariant == .qwen4
     }
 
     /// Image support is part of this build. Hardware support and companion-pack
@@ -2691,6 +2715,14 @@ public final class AppModel {
                 ? reasoningDepth
                 : savedReasoningDepth[family] ?? AppReasoningDepth.familyDefault
             settings.setReasoningDepth(depth, for: family)
+            // The effort is one family's control, so the write-back is a
+            // no-op everywhere but Qwen4; the shown variant's value wins
+            // there, exactly like the routing above.
+            settings.setReasoningEffort(
+                Self.samplingKey(for: modelVariant) == family
+                    ? qwen4ReasoningEffort
+                    : savedQwen4ReasoningEffort,
+                for: family)
         }
         return settings
     }
@@ -3344,7 +3376,12 @@ public final class AppModel {
             // that opens one. `unbounded` sends nil, which is the turn every
             // surface ran before the cap existed.
             reasoningBudgetTokens: isThinkingControlAvailable && thinkingEnabled
-                ? reasoningDepth.budgetTokens : nil)
+                ? reasoningDepth.budgetTokens : nil,
+            // Qwen4's effort (D11, S28 step 3): only the family whose thinking
+            // control is the native effort sends one; every other request keeps
+            // reading exactly as before, with the field absent.
+            reasoningEffort: isReasoningEffortControlAvailable
+                ? qwen4ReasoningEffort : nil)
         try request.validate(requireModelDirectory: true)
         return request
     }

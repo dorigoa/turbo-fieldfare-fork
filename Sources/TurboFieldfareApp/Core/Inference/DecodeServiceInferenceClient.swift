@@ -247,7 +247,8 @@ public final class DecodeServiceInferenceClient: AppModelLifecycleClient,
                         conversationEpoch: request.conversationEpoch,
                         turnIndex: request.turnIndex,
                         enableThinking: request.enableThinking,
-                        reasoningBudgetTokens: request.reasoningBudgetTokens)
+                        reasoningBudgetTokens: request.reasoningBudgetTokens,
+                        reasoningEffort: request.reasoningEffort?.rawValue)
                     try write(.generate(command), to: handles.input,
                               expecting: handles.responses)
 

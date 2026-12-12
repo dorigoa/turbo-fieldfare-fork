@@ -40,6 +40,10 @@ public struct AppGenerationRequest: Equatable, Sendable {
     /// runtime closes it (D11). nil means unbounded, so a caller without a
     /// depth control changes nothing; only a turn that opens a block reads it.
     public var reasoningBudgetTokens: Int?
+    /// Qwen4's native reasoning effort for this turn (D11, S28 step 3). nil
+    /// means the family default (`high`), so a caller without the effort
+    /// control changes nothing; only Qwen4 reads it.
+    public var reasoningEffort: Qwen4ReasoningEffort?
 
     public init(modelDirectory: URL,
                 prompt: String,
@@ -56,9 +60,11 @@ public struct AppGenerationRequest: Equatable, Sendable {
                 conversationEpoch: UUID? = nil,
                 turnIndex: Int? = nil,
                 enableThinking: Bool? = nil,
-                reasoningBudgetTokens: Int? = nil) {
+                reasoningBudgetTokens: Int? = nil,
+                reasoningEffort: Qwen4ReasoningEffort? = nil) {
         self.enableThinking = enableThinking
         self.reasoningBudgetTokens = reasoningBudgetTokens
+        self.reasoningEffort = reasoningEffort
         self.continuesConversation = continuesConversation
         self.conversationTokens = conversationTokens
         self.conversationEpoch = conversationEpoch

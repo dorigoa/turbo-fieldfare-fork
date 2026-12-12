@@ -1,4 +1,5 @@
 import AppKit
+import TurboFieldfare
 import TurboFieldfareAppCore
 import TurboFieldfareMacPresentation
 import SwiftUI
@@ -462,6 +463,25 @@ struct InspectorView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+            } else if model.isReasoningEffortControlAvailable {
+                // D11 (S28 step 3): Qwen4's thinking control is the native
+                // effort, in place of the switch the other reasoning family
+                // has. The depth picker stays away: the token budgets do not
+                // apply to Qwen4.
+                LabeledContent("Reasoning effort") {
+                    Picker("Reasoning effort", selection: $model.qwen4ReasoningEffort) {
+                        ForEach(Qwen4ReasoningEffort.allCases, id: \.rawValue) { effort in
+                            Text(effort.rawValue.capitalized).tag(effort)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .fixedSize()
+                    .accessibilityIdentifier(.inspectorReasoningEffort)
+                }
+                Text("How hard the model thinks before answering: a higher effort reasons longer. Off closes the thinking block. The reasoning never becomes part of the reply.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .disabled(model.isRunning || model.loadState.isLoading
