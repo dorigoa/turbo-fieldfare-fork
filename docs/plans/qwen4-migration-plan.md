@@ -103,9 +103,9 @@ su `qwen4-support`: la sezione successiva può partire su qualunque Mac.
 | S20 | Caricamento del modello e cache Qwen4 | sì (solo caricamento) | — | |
 | S21 | Runner: decode token per token | sì | — | ⛔ |
 | S22 | Runner: prefill a blocchi, QSA nel prefill, riuso del prefisso | sì | — | |
-| S23 | Contesto fino a 1M: ammissione e limiti | sì (prove lunghe) | — | |
+| S23 | Contesto fino a 1M: ammissione e limiti | sì (test del runner) | — | |
 | S24 | Generazione indipendente dal modello | sì (prova breve) | — | |
-| S25 | CLI con Qwen4 | sì (prova breve) | — | |
+| S25 | CLI con Qwen4 | sì (prove brevi e prove lunghe) | — | |
 | S26 | Server OpenAI/Anthropic con Qwen4 | sì (prova breve) | — | |
 | S27 | Mac app 1: catalogo, installazione, memoria, contesto | no | — | |
 | S28 | Mac app 2: conversazione e livello di ragionamento | no | — | |
@@ -115,9 +115,9 @@ su `qwen4-support`: la sezione successiva può partire su qualunque Mac.
 "Modello reale: sì" vuol dire che su quel Mac deve esserci
 `scratch/qwen4.gturbo` installato (S8). S9 richiede invece il checkpoint MLX
 e almeno 36 GB di RAM: lo script dei golden legge le tabelle n-gram dal disco
-(Appendice D), così il picco resta sotto i 24 GB. Le prove a 1M di S23 e S30
+(Appendice D), così il picco resta sotto i 24 GB. Le prove lunghe di S25 e S30
 richiedono un Mac che le ammetta (3.4: circa 32 GB o più). Il tuo Mac16,9
-da 36 GB va bene per tutto. Consiglio: esegui S8, S9, S19–S23, S29 e S30 sullo
+da 36 GB va bene per tutto. Consiglio: esegui S8, S9, S19–S25, S29 e S30 sullo
 stesso Mac.
 
 Spazio su disco: `qwen4.gturbo` 31,3 GB; checkpoint MLX per S9 31,3 GB (lo puoi
@@ -206,7 +206,7 @@ QWEN_SETTINGS=~/.claude/<profilo>.json docs/plans/qwen4-migration/run-sections.s
 Funziona come il runner del piano precedente: ogni sezione in una sessione
 nuova, riprese automatiche finché ci sono progressi, stop su `Bloccata`, dopo
 3 riprese senza progressi (o 20 tentativi) e dopo ogni sezione ⛔. Le schede
-con "**Una sessione per passo.**" (S21, S22, S23, S28, S29) ripartono con il
+con "**Una sessione per passo.**" (S21, S22, S23, S25, S28, S29) ripartono con il
 contesto vuoto dopo ogni passo. Le istruzioni complete sono in testa allo
 script.
 
@@ -2262,9 +2262,9 @@ la mappa.
 ### S23 — Contesto fino a 1M: ammissione e limiti
 
 **Obiettivo.** Qwen4 accetta contesti fino a 1.048.576 dove la memoria lo
-permette; Gemma e Qwen3.6 restano con i loro limiti; prove lunghe misurate.
+permette; Gemma e Qwen3.6 restano con i loro limiti.
 
-**Requisiti.** Modello reale: sì (2.4), dal passo 4.
+**Requisiti.** Modello reale: sì (2.4), per i test del runner del passo 2.
 
 **Una sessione per passo.** Ogni passo tocca file diversi; chiudi la sessione
 dopo il commit e il push di ogni passo.
@@ -2299,18 +2299,13 @@ dell'app sono di S27.
 3. Limiti per famiglia (D13) in CLI, server, `DecodeLoadAdmission` e richiesta
    dell'app: 524.288 e 1.048.576 ammessi solo per Qwen4; per Gemma e Qwen3.6
    gli errori restano identici a oggi (test con le stesse stringhe).
-4. Prove passkey (Appendice E) con il CLI a 32.768 e 131.072 token, dentro
-   `/usr/bin/time -l` e con `bg.sh`: tempo di prefill, token al secondo di
-   prefill e di decode, picco di memoria, risposta giusta o no; se il CLI ha
-   un profilo dei tempi per fase (`grep -n "profile" Sources/TurboFieldfareCLI/Args.swift`),
-   la ripartizione tra I/O degli expert, n-gram, indexer e attention.
-5. Proiezione dei tempi di prefill a 262.144, 524.288 e 1.048.576 dalle misure
-   (I/O degli expert proporzionale al numero di blocchi, indexer a `T · nc`,
-   attention a `T`), nel report. Se la proiezione a 262.144 è sotto un'ora e
-   l'ammissione lo consente, esegui anche quella prova.
-6. Nel report, per S29: i colli di bottiglia misurati.
 
-**Fatto quando.** Test verdi; prove lunghe e proiezioni nel report.
+Le prove lunghe (passkey, proiezioni dei tempi, colli di bottiglia), qui
+passi 4–6 fino al 2026-12-12, sono ora i passi 6–8 di S25: richiedono il CLI
+con Qwen4, che arriva con S24 (factory) e S25 (dispatch). Correzione del
+piano decisa dall'utente dopo il blocco di S23 al passo 4.
+
+**Fatto quando.** Test verdi.
 
 ### S24 — Generazione indipendente dal modello
 
@@ -2347,17 +2342,25 @@ per famiglia (`grep -rn "qwen35Moe" Sources/TurboFieldfare/Runtime/Generation`).
 
 ### S25 — CLI con Qwen4
 
-**Obiettivo.** Il CLI esegue Qwen4 con scelta dell'effort.
+**Obiettivo.** Il CLI esegue Qwen4 con scelta dell'effort; prove lunghe
+misurate (passi 6–8, spostati da S23 il 2026-12-12).
 
-**Requisiti.** Modello reale: sì, prove brevi (2.4).
+**Requisiti.** Modello reale: sì (2.4): prove brevi ai passi 1–5, prove
+lunghe (ore) dal passo 6.
+
+**Una sessione per passo.** Le prove lunghe dei passi 6–8 durano ore; chiudi
+la sessione dopo il commit e il push di ogni passo.
 
 **Leggi.** D11, D12, D13; con `grep -n`: `Sources/TurboFieldfareCLI/Run+Qwen.swift`,
 `Run.swift`, `Args.swift` (flag del ragionamento e del contesto),
-`ModelVariant.swift`; i comandi Qwen di AGENTS.md.
+`ModelVariant.swift`; i comandi Qwen di AGENTS.md. Per i passi 6–8: 3.4,
+Appendice E e il report S23 («Note per le sezioni successive», passo 4: tool
+e prompt della prova; «Problemi aperti»: il tentativo del 2026-12-12).
 
 **Puoi modificare.** `Sources/TurboFieldfareCLI/` (file nuovo
 `Run+Qwen4.swift`); test in `Tests/TurboFieldfare/Core/CLI/` (modello:
-`CLIQwenRoutingTests.swift`).
+`CLIQwenRoutingTests.swift`);
+`docs/plans/qwen4-migration/tools/make_passkey_prompt.py`.
 
 **Passi.**
 
@@ -2372,8 +2375,22 @@ per famiglia (`grep -rn "qwen35Moe" Sources/TurboFieldfare/Runtime/Generation`).
    lo stesso con `--reasoning-effort high --max-new 1024`. Nel report comandi,
    exit code, testo e riga dei tempi.
 5. Test degli argomenti e degli errori.
+6. Prove passkey (Appendice E) con il CLI a 32.768 e 131.072 token, dentro
+   `/usr/bin/time -l` e con `bg.sh`: tempo di prefill, token al secondo di
+   prefill e di decode, picco di memoria, risposta giusta o no; se il CLI ha
+   un profilo dei tempi per fase (`grep -n "profile" Sources/TurboFieldfareCLI/Args.swift`),
+   la ripartizione tra I/O degli expert, n-gram, indexer e attention. I
+   prompt si rigenerano con `tools/make_passkey_prompt.py` (comando e seme
+   nel report S23). Se una prova dà la risposta sbagliata o si ferma nel
+   runner, fermati (2.6): correggere il runner non è di questa scheda.
+7. Proiezione dei tempi di prefill a 262.144, 524.288 e 1.048.576 dalle misure
+   (I/O degli expert proporzionale al numero di blocchi, indexer a `T · nc`,
+   attention a `T`), nel report. Se la proiezione a 262.144 è sotto un'ora e
+   l'ammissione lo consente, esegui anche quella prova.
+8. Nel report, per S29: i colli di bottiglia misurati.
 
-**Fatto quando.** Test verdi; prove nel report.
+**Fatto quando.** Test verdi; prove brevi, prove lunghe e proiezioni nel
+report.
 
 ### S26 — Server con Qwen4
 
@@ -2501,13 +2518,13 @@ report.
 **Obiettivo.** Misurare dove va il tempo con Qwen4 e togliere i colli di
 bottiglia misurati, senza cambiare i risultati.
 
-**Requisiti.** Modello reale: sì (2.4). Report da leggere: S21–S23 (misure).
+**Requisiti.** Modello reale: sì (2.4). Report da leggere: S21–S23 e S25 (misure).
 
 **Una sessione per passo.** Ogni passo misura prima e dopo; chiudi la sessione
 dopo il commit e il push di ogni passo.
 
-**Leggi.** D4, D8; C3 (indici 290–299); i report S21–S23 ("Valori misurati"
-e "Note"); `docs/COMMUNITY_BENCHMARKS.md` (solo come misurare).
+**Leggi.** D4, D8; C3 (indici 290–299); i report S21–S23 e S25 ("Valori
+misurati" e "Note"); `docs/COMMUNITY_BENCHMARKS.md` (solo come misurare).
 
 **Puoi modificare.** File in `Runtime/Inference/Qwen4/`, `Kernels/Qwen4/`,
 `Metal/Qwen4/`, `Infrastructure/Streaming/Qwen4/`; test.
@@ -2849,7 +2866,7 @@ model, tok = load(sys.argv[1], lazy=True)
 # 5. rope.json
 ```
 
-## Appendice E — Prova passkey (S23, S30)
+## Appendice E — Prova passkey (S25, S30)
 
 `tools/make_passkey_prompt.py <token_approssimativi> <seme> <out.json>` scrive
 un file per `--messages-file`: un unico messaggio utente con righe di
