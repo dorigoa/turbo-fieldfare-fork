@@ -422,6 +422,58 @@ import TurboFieldfare
         #expect(AppModel.contextOptionsNote(hostMemoryBytes: sixteenGigabyteHost, expertCacheSlots: 32) == nil)
     }
 
+    /// S27, D13: 512K and 1M are Qwen4's rows. On a Mac that backs 512K but
+    /// not 1M the 1M row stays in the menu — disabled, with the admission's
+    /// own reason — and the other families never see either row.
+    @MainActor @Test func theLongContextRowsFollowTheQwen4Picker() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try MacAppSettingsFileStore.save(MacAppSettings(modelVariant: .qwen4),
+                                         at: AppDataLocation.settingsURL(in: root))
+        let model = makeModel(root: root, client: MockLifecycleInferenceClient(), host: sixteenGigabyteHost)
+        // 16 GB backs 512K (needs 16,508,780,544) but not 1M (27,581,743,104).
+        let rows = model.contextMenuRows
+        #expect(rows.contains { $0.option == .fiveHundredTwelveK && $0.isEnabled && $0.reason == nil })
+        let disabled = try #require(rows.first { $0.option == .oneMillion })
+        #expect(!disabled.isEnabled)
+        #expect(disabled.reason?.contains("1,048,576") == true)
+        #expect(disabled.reason == AppContextLengthOption.oneMillion.needDescription(
+            hostMemoryBytes: sixteenGigabyteHost,
+            footprint: .qwen4Provisional,
+            config: ArchConfig.qwen4_35B_A3B))
+        // The caption carries the same reason, so it reads without hovering.
+        #expect(model.contextOptionsNote?.contains("1,048,576") == true)
+
+        await model.setModelVariant(.int4)
+        #expect(!model.contextMenuRows.contains { $0.option.isLongContextRung })
+        #expect(model.contextOptionsNote == nil, "a Gemma caption grew a sentence about Qwen4's rungs")
+    }
+
+    /// On a Mac that backs the whole ladder, Qwen4's menu ends at 1M with
+    /// every row enabled; a 1M choice saved under Qwen4 does not survive the
+    /// switch to a family whose checkpoint stops at 256K (D13), and the clamp
+    /// says the ceiling bound it, not memory.
+    @MainActor @Test func theSavedMillionContextFollowsTheCeilingAcrossVariants() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try MacAppSettingsFileStore.save(MacAppSettings(contextTokens: 1_048_576, modelVariant: .qwen4),
+                                         at: AppDataLocation.settingsURL(in: root))
+        let model = makeModel(root: root, client: MockLifecycleInferenceClient(), host: thirtyTwoGigabyteHost)
+        // 32 GB backs 1M for Qwen4 (needs 27,581,743,104).
+        #expect(model.maxContextTokens == 1_048_576)
+        #expect(model.contextClampNotice == nil)
+        let last = try #require(model.contextMenuRows.last)
+        #expect(last.option == .oneMillion)
+        #expect(last.isEnabled)
+
+        await model.setModelVariant(.int4)
+        #expect(model.maxContextTokens == 262_144)
+        let notice = try #require(model.contextClampNotice)
+        #expect(notice.contains("1,048,576"))
+        #expect(notice.contains("262,144"))
+        #expect(notice.contains("256K"))
+    }
+
     /// S24, U4: the Qwen variant opens on its family's sampling, and the
     /// Gemma variants keep theirs — the same sliders, two sets of values.
     @MainActor @Test func theQwenVariantOpensWithItsFamilySampling() async throws {

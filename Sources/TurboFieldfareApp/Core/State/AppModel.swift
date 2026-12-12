@@ -462,6 +462,11 @@ public final class AppModel {
     /// checkpoint constants, so the KV term counts the family's own layers.
     public var admissionArchConfig: ArchConfig { modelVariant.admissionArchConfig }
 
+    /// The variant's maximum position (D13), the ceiling every context offer
+    /// is gated by. An Int so views outside the runtime module can gate their
+    /// own suggestions without importing `ArchConfig`.
+    public var contextCeilingTokens: Int { admissionArchConfig.maxPositionEmbeddings }
+
     /// What the Context picker may offer on this Mac.
     ///
     /// Never empty: a variant this Mac cannot run at any context keeps showing
@@ -476,17 +481,64 @@ public final class AppModel {
         return [AppContextLengthOption(rawValue: maxContextTokens) ?? .fourK]
     }
 
-    /// The caption under the Context picker when admission is hiding rows.
+    /// The Context picker's rows for the current variant (S27).
+    ///
+    /// Every size admission allows, ascending, plus the long-context rungs
+    /// (512K and 1M — Qwen4's alone, D13) that this Mac cannot back, shown
+    /// disabled with the reason instead of hidden. Same never-empty fallback
+    /// as `contextOptions`: a variant that fits nothing keeps showing the size
+    /// already chosen, and `modelVariantMemoryRefusal` says why Load is off.
+    public var contextMenuRows: [AppContextMenuItem] {
+        let config = admissionArchConfig
+        let footprint = modelFootprint
+        let slots = runtimeOptions.expertCacheSlots
+        let offered = AppContextLengthOption.allCases.filter {
+            $0.tokens <= config.maxPositionEmbeddings
+                && $0.availability(hostMemoryBytes: hostMemoryBytes, expertCacheSlots: slots,
+                                   footprint: footprint, config: config) == .available
+        }
+        guard !offered.isEmpty else {
+            return [AppContextMenuItem(option: AppContextLengthOption(rawValue: maxContextTokens) ?? .fourK,
+                                       isEnabled: true)]
+        }
+        var rows = offered.map { AppContextMenuItem(option: $0, isEnabled: true) }
+        rows += AppContextLengthOption.allCases
+            .filter { $0.isLongContextRung && $0.tokens <= config.maxPositionEmbeddings
+                && !offered.contains($0) }
+            .map { option in
+                AppContextMenuItem(option: option, isEnabled: false,
+                                   reason: option.needDescription(hostMemoryBytes: hostMemoryBytes,
+                                                                  expertCacheSlots: slots,
+                                                                  footprint: footprint, config: config))
+            }
+        return rows
+    }
+
+    /// The smallest context the current variant offers that covers `required`,
+    /// or nil when the variant's ceiling cannot. The notice's Raise button
+    /// goes through it so a Gemma or Qwen3.6 chat is never pointed at a size
+    /// its model cannot address (S27).
+    public func contextOption(atLeast required: Int) -> AppContextLengthOption? {
+        AppContextLengthOption.allCases.first {
+            $0.tokens >= required && $0.tokens <= contextCeilingTokens
+        }
+    }
+
+    /// The caption under the Context picker when admission is hiding rows or
+    /// disabling a long-context rung.
     ///
     /// Static and free of SwiftUI so the sentence a user reads is covered by a
-    /// test rather than by looking at the window. Nil when every size is
-    /// offered — there is then nothing to explain.
+    /// test rather than by looking at the window. Nil when every size the
+    /// family's ceiling admits is offered — there is then nothing to explain.
+    /// Gated by the ceiling as well as by memory (D13): a Gemma or Qwen3.6
+    /// caption never grows a sentence about a rung its model cannot address.
     public nonisolated static func contextOptionsNote(hostMemoryBytes: UInt64, expertCacheSlots: Int = 16,
                                                       footprint: ModelFootprint = .affine4Measured,
                                                       config: ArchConfig = .gemma4_26B_A4B) -> String? {
         let hidden = AppContextLengthOption.allCases.filter {
-            $0.availability(hostMemoryBytes: hostMemoryBytes, expertCacheSlots: expertCacheSlots,
-                            footprint: footprint, config: config) != .available
+            $0.tokens <= config.maxPositionEmbeddings
+                && $0.availability(hostMemoryBytes: hostMemoryBytes, expertCacheSlots: expertCacheSlots,
+                                   footprint: footprint, config: config) != .available
         }
         guard !hidden.isEmpty else { return nil }
         return hidden
@@ -497,7 +549,7 @@ public final class AppModel {
 
     public var contextOptionsNote: String? {
         // When no size fits, the refusal already says what the smallest needs;
-        // listing all seven would bury it.
+        // listing every size would bury it.
         guard modelVariantMemoryRefusal == nil else { return nil }
         return Self.contextOptionsNote(hostMemoryBytes: hostMemoryBytes,
                                        expertCacheSlots: runtimeOptions.expertCacheSlots,
@@ -533,12 +585,15 @@ public final class AppModel {
                                        expertCacheSlots: runtimeOptions.expertCacheSlots)
     }
 
-    /// A stored context this host cannot back, replaced with the largest it
-    /// can plus the sentence that says so.
+    /// A stored context this host cannot back, or this family's checkpoint
+    /// cannot address, replaced with the largest row it can plus the sentence
+    /// that says so.
     ///
     /// Not a cosmetic correction: `beginLoad` refuses an unbacked context
     /// before it allocates, so leaving the stored value in place would open
-    /// the app on a setting whose every load fails.
+    /// the app on a setting whose every load fails. The ceiling half of the
+    /// guard is S27's: a 1M choice saved under Qwen4 must not survive a
+    /// switch to Gemma, whose `max_position_embeddings` stops at 256K (D13).
     nonisolated static func admittedContext(
         _ tokens: Int,
         hostMemoryBytes: UInt64,
@@ -546,19 +601,47 @@ public final class AppModel {
         footprint: ModelFootprint = .affine4Measured,
         config: ArchConfig = .gemma4_26B_A4B
     ) -> (tokens: Int, notice: String?) {
-        guard case .needsMemory = ContextAdmission.availability(
+        let overCeiling = tokens > config.maxPositionEmbeddings
+        let needsMemory: Bool
+        if case .needsMemory = ContextAdmission.availability(
             config: config, maxContext: tokens, hostMemoryBytes: hostMemoryBytes, expertCacheSlots: expertCacheSlots,
-            footprint: footprint) else {
+            footprint: footprint) {
+            needsMemory = true
+        } else {
+            needsMemory = false
+        }
+        guard overCeiling || needsMemory else {
             return (tokens, nil)
         }
         let fallback = AppContextLengthOption.largestAvailable(on: hostMemoryBytes, expertCacheSlots: expertCacheSlots,
                                                                footprint: footprint, config: config)
-        let need = ContextAdmission.needDescription(config: config,
+        // The checkpoint's own limit is the binding fact when it is exceeded;
+        // the memory need explains it otherwise.
+        let need: String
+        if overCeiling {
+            need = "A \(grouped(tokens))-token context exceeds the model's maximum position "
+                + "\(grouped(config.maxPositionEmbeddings))."
+        } else {
+            need = ContextAdmission.needDescription(config: config,
                                                     maxContext: tokens,
                                                     hostMemoryBytes: hostMemoryBytes, expertCacheSlots: expertCacheSlots,
                                                     footprint: footprint)
+        }
         return (fallback.tokens,
                 "\(need) Context is set to \(fallback.shortLabel) instead.")
+    }
+
+    /// Grouped by threes without a locale, the way `ContextAdmission`'s need
+    /// sentences do, so the clamp reads the same in every region and in test
+    /// assertions.
+    nonisolated private static func grouped(_ value: Int) -> String {
+        let digits = Array(String(value))
+        var out = ""
+        for (index, digit) in digits.enumerated() {
+            if index > 0, (digits.count - index) % 3 == 0 { out.append(",") }
+            out.append(digit)
+        }
+        return out
     }
 
     /// The same clamp for a variant, except where the variant fits no context

@@ -15,7 +15,8 @@ struct ConversationStateNoticeView: View {
         if let content = ConversationStateNotice.content(
             for: model.openedConversationState,
             currentContext: model.maxContextTokens,
-            recordedVariant: model.openedConversationRecordedVariant) {
+            recordedVariant: model.openedConversationRecordedVariant,
+            ceilingTokens: model.contextCeilingTokens) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(content.title).font(.headline)
                 Text(content.message)
@@ -23,10 +24,11 @@ struct ConversationStateNoticeView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 12) {
+                    // Gated by the variant's ceiling: a Gemma or Qwen3.6
+                    // chat is never pointed at a rung its model cannot
+                    // address (S27, D13).
                     if let required = content.requiredContext,
-                       let option = AppContextLengthOption.allCases.first(where: {
-                           $0.tokens >= required
-                       }) {
+                       let option = model.contextOption(atLeast: required) {
                         Button("Raise Context to \(option.shortLabel)") {
                             model.setMaxContextTokens(option.tokens)
                         }

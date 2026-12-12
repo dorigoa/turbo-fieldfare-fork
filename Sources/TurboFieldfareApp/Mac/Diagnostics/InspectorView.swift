@@ -350,11 +350,15 @@ struct InspectorView: View {
     private var memorySection: some View {
         Section("Memory") {
             LabeledContent("Context") {
-                // Only the sizes this Mac can back. Offering one it cannot
-                // would put a row in the menu that every load then refuses.
+                // The sizes this Mac can back, plus Qwen4's long-context
+                // rungs (512K, 1M) shown disabled with the reason when
+                // admission withholds them here (S27).
                 Picker("Context", selection: contextTokensBinding) {
-                    ForEach(model.contextOptions) { option in
-                        Text(option.menuLabel(config: model.admissionArchConfig)).tag(option.tokens)
+                    ForEach(model.contextMenuRows) { row in
+                        Text(row.option.menuLabel(config: model.admissionArchConfig))
+                            .tag(row.option.tokens)
+                            .disabled(!row.isEnabled)
+                            .help(row.reason ?? "")
                     }
                 }
                 .pickerStyle(.menu)

@@ -8,12 +8,28 @@ public enum AppContextLengthOption: Int, CaseIterable, Identifiable, Sendable {
     case sixtyFourK = 65_536
     case oneTwentyEightK = 131_072
     case twoFiftySixK = 262_144
+    // S27, D13: the two rungs above the ceiling Gemma and Qwen3.6 share.
+    // Only Qwen4's checkpoint addresses them; `available` gates them by
+    // `maxPositionEmbeddings`, so no other family ever sees them.
+    case fiveHundredTwelveK = 524_288
+    case oneMillion = 1_048_576
 
     public var id: Int { rawValue }
     public var tokens: Int { rawValue }
 
     public var shortLabel: String {
-        "\(tokens / 1_024)K"
+        switch self {
+        case .oneMillion: "1M"
+        default: "\(tokens / 1_024)K"
+        }
+    }
+
+    /// A rung beyond the 262,144-token ceiling Gemma and Qwen3.6 share (D13).
+    /// S27 keeps these visible in Qwen4's picker — disabled, with the reason
+    /// — when memory admission withholds them on this Mac, instead of hiding
+    /// them the way the smaller rungs are.
+    public var isLongContextRung: Bool {
+        tokens > AppContextLengthOption.twoFiftySixK.tokens
     }
 
     /// The architecture the parameterless members below derive their figures
@@ -87,12 +103,18 @@ public enum AppContextLengthOption: Int, CaseIterable, Identifiable, Sendable {
     ///
     /// Empty when the variant whose `footprint` this is cannot run on this host
     /// at any context; the app then refuses the load outright.
+    ///
+    /// Gated by the family's checkpoint ceiling as well as by memory (D13):
+    /// the 512K and 1M rungs exist for Qwen4's `max_position_embeddings`
+    /// alone, so a Gemma or Qwen3.6 menu never grows them however large the
+    /// Mac is.
     public static func available(on hostMemoryBytes: UInt64, expertCacheSlots: Int = 16,
                                  footprint: ModelFootprint = .affine4Measured,
                                  config: ArchConfig = .gemma4_26B_A4B) -> [AppContextLengthOption] {
         allCases.filter {
-            $0.availability(hostMemoryBytes: hostMemoryBytes, expertCacheSlots: expertCacheSlots,
-                            footprint: footprint, config: config) == .available
+            $0.tokens <= config.maxPositionEmbeddings
+                && $0.availability(hostMemoryBytes: hostMemoryBytes, expertCacheSlots: expertCacheSlots,
+                                   footprint: footprint, config: config) == .available
         }
     }
 
@@ -131,5 +153,26 @@ public enum AppContextLengthOption: Int, CaseIterable, Identifiable, Sendable {
         }
         let rounded = Int((megabytes / 5).rounded()) * 5
         return "\(sign)\(rounded) MB"
+    }
+}
+
+/// One row of the Context picker (S27).
+///
+/// A row carries its own disabled state and reason: the long-context rungs
+/// Qwen4 adds stay in the menu when this Mac cannot back them, greyed out
+/// with the admission's need sentence, instead of disappearing the way the
+/// smaller rungs do.
+public struct AppContextMenuItem: Identifiable, Equatable, Sendable {
+    public let option: AppContextLengthOption
+    public let isEnabled: Bool
+    /// Why the row is disabled; nil when it is enabled.
+    public let reason: String?
+
+    public var id: Int { option.tokens }
+
+    public init(option: AppContextLengthOption, isEnabled: Bool, reason: String? = nil) {
+        self.option = option
+        self.isEnabled = isEnabled
+        self.reason = reason
     }
 }

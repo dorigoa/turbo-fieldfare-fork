@@ -63,13 +63,14 @@ public enum ConversationRowPresentation {
     /// which Model Variant setting would continue it.
     public static func subtitle(_ meta: ConversationMeta,
                                 state: ConversationContinuability,
-                                recordedVariant: AppModelVariant? = nil) -> String {
+                                recordedVariant: AppModelVariant? = nil,
+                                ceilingTokens: Int = AppContextLengthOption.twoFiftySixK.tokens) -> String {
         switch state {
         case .continuable:
             return meta.kvTokens.map { "\(decimal($0)) tokens" } ?? "\(meta.turnCount) turns"
         case .needsContext(let required):
             let held = meta.kvTokens.map(decimal) ?? "\(meta.turnCount) turns of"
-            return "\(held) tokens \u{00B7} needs \(contextLabel(required)) context"
+            return "\(held) tokens \u{00B7} needs \(contextLabel(required, ceilingTokens: ceilingTokens)) context"
         case .cannotReplay(let reason):
             switch reason {
             case .newerFormat: return "recorded with a newer app version"
@@ -93,8 +94,16 @@ public enum ConversationRowPresentation {
 
     /// Rounded up to the next context the picker offers, because "needs 6,376
     /// tokens" is not something a user can select.
-    public static func contextLabel(_ requiredTokens: Int) -> String {
-        let option = AppContextLengthOption.allCases.first { $0.tokens >= requiredTokens }
+    ///
+    /// `ceilingTokens` is the loaded family's maximum position (D13): the
+    /// default is the 262,144 ceiling every family had before Qwen4, so a
+    /// Gemma or Qwen3.6 chat is never pointed at a rung its model cannot
+    /// address, and callers with Qwen4 open pass the variant's own ceiling.
+    public static func contextLabel(_ requiredTokens: Int,
+                                    ceilingTokens: Int = AppContextLengthOption.twoFiftySixK.tokens) -> String {
+        let option = AppContextLengthOption.allCases.first {
+            $0.tokens >= requiredTokens && $0.tokens <= ceilingTokens
+        }
         guard let option else { return "a longer" }
         return option.shortLabel
     }
@@ -174,15 +183,18 @@ public enum ConversationStateNotice {
 
     /// `recordedVariant` is the other catalog variant the chat was recorded
     /// with, if that is why it cannot continue; the message then names it and
-    /// the setting that would continue it.
+    /// the setting that would continue it. `ceilingTokens` is the loaded
+    /// family's maximum position (D13), defaulting to the 262,144 ceiling
+    /// every family had before Qwen4.
     public static func content(for state: ConversationContinuability,
                                currentContext: Int,
-                               recordedVariant: AppModelVariant? = nil) -> Content? {
+                               recordedVariant: AppModelVariant? = nil,
+                               ceilingTokens: Int = AppContextLengthOption.twoFiftySixK.tokens) -> Content? {
         switch state {
         case .continuable:
             return nil
         case .needsContext(let required):
-            let label = ConversationRowPresentation.contextLabel(required)
+            let label = ConversationRowPresentation.contextLabel(required, ceilingTokens: ceilingTokens)
             return Content(
                 title: "This chat can't continue at your current context length.",
                 message: "It holds \(ConversationRowPresentation.decimal(required)) "
