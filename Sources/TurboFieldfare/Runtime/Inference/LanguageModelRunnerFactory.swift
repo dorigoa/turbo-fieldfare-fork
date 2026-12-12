@@ -16,13 +16,15 @@ public protocol LanguageModelRunner: ContinuableLogitProducer {
 
 extension RealForwardRunner: LanguageModelRunner {}
 extension QwenHybridForwardRunner: LanguageModelRunner {}
+extension Qwen4ForwardRunner: LanguageModelRunner {}
 
 /// Chooses the runner for the family a loaded model belongs to (D3) and the
 /// tokenizer for the family a caller asks for (D7, D13).
 public enum LanguageModelRunnerFactory {
     /// `RealForwardRunner` for Gemma, which takes the runtime configuration;
-    /// `QwenHybridForwardRunner` for Qwen, whose init has no such parameter,
-    /// so for Qwen the runtime configuration does not reach the runner (S22–S24).
+    /// `QwenHybridForwardRunner` for Qwen3.6 and `Qwen4ForwardRunner` for
+    /// Qwen4, whose inits have no such parameter, so for the Qwen families
+    /// the runtime configuration does not reach the runner (S22–S24).
     public static func make(model: Model,
                             context: MetalContext,
                             maxContext: Int,
@@ -36,13 +38,13 @@ public enum LanguageModelRunnerFactory {
             return try QwenHybridForwardRunner(model: model, context: context,
                                                maxContext: maxContext)
         case .qwen4Moe:
-            // S3 fail-closed branch: the Qwen4 runner arrives with S21–S24.
-            throw ModelError.indexCorrupt(
-                detail: "Qwen4 support is not available in this build yet")
+            return try Qwen4ForwardRunner(model: model, context: context,
+                                          maxContext: maxContext)
         }
     }
 
-    /// `GFTokenizer.load(forModelDirectory:)` or `QwenTokenizer.load(forModelDirectory:)`.
+    /// `GFTokenizer.load(forModelDirectory:)`, `QwenTokenizer.load(forModelDirectory:)`,
+    /// or `Qwen4Tokenizer.load(forModelDirectory:)`.
     public static func loadTokenizer(family: ModelFamily,
                                      forModelDirectory modelDirectory: URL) async throws -> any ChatTokenizer {
         switch family {
@@ -51,9 +53,7 @@ public enum LanguageModelRunnerFactory {
         case .qwen35Moe:
             return try await QwenTokenizer.load(forModelDirectory: modelDirectory)
         case .qwen4Moe:
-            // S3 fail-closed branch: the Qwen4 tokenizer arrives with S10.
-            throw ModelError.indexCorrupt(
-                detail: "Qwen4 support is not available in this build yet")
+            return try await Qwen4Tokenizer.load(forModelDirectory: modelDirectory)
         }
     }
 }
