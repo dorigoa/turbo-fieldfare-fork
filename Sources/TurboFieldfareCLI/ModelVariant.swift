@@ -46,10 +46,10 @@ struct CLIModelVariant: Equatable {
 
     /// Mirrors `Model.family`: an absent `modelFamily` means Gemma, and the
     /// format codec has already rejected any family string this build does
-    /// not know, so the only other value is the Qwen one.
+    /// not know, so the remaining values are the two Qwen families.
     private static func family(of manifest: Manifest) -> ModelFamily {
         guard let name = manifest.modelFamily else { return .gemma4 }
-        return ModelFamily(rawValue: name) == .qwen35Moe ? .qwen35Moe : .gemma4
+        return ModelFamily(rawValue: name) ?? .gemma4
     }
 
     /// The warning printed when this host is below the admission estimate for
