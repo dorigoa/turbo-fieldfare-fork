@@ -33,13 +33,12 @@ enum DecodeLoadAdmission {
     /// The same rule for the model about to be loaded, sized from its
     /// manifest: an 8-bit pack maps about twice the resident weights and fills
     /// slots twice the size, so the 4-bit figures would admit a context the
-    /// host cannot back, and a Qwen pack needs its family's geometry, not
-    /// Gemma's (S24).
+    /// host cannot back, and a Qwen pack needs its family's geometry and its
+    /// family's ceiling, not Gemma's (S24, D13).
     ///
-    /// Reads only `manifest.json`, and only once the ceiling and the override
-    /// have been decided. A manifest that cannot be read is a refusal, not a
-    /// fallback to the 4-bit footprint: guessing low is exactly the kill this
-    /// rule exists to prevent.
+    /// Reads only `manifest.json`, and only once. A manifest that cannot be
+    /// read is a refusal, not a fallback to the 4-bit footprint: guessing low
+    /// is exactly the kill this rule exists to prevent.
     static func refusal(modelDirectory: URL,
                         maxContextTokens: Int,
                         hostMemoryBytes: UInt64,
@@ -56,31 +55,35 @@ enum DecodeLoadAdmission {
                                environment: [String: String], expertCacheSlots: Int,
                                footprint readProfile: () throws -> (config: ArchConfig,
                                                                     footprint: ModelFootprint)) -> String? {
-        // The ceiling is the checkpoint's, not the host's, so no override
-        // reaches it: memory cannot make a position the model was never
-        // trained to address valid. Both pinned checkpoints carry the same
-        // ceiling (U2 excludes anything above 262,144), so it answers before
-        // the manifest is opened; the profile below confirms it again from
-        // the checkpoint actually being loaded.
-        let ceiling = ArchConfig.gemma4_26B_A4B.maxPositionEmbeddings
+        // The manifest is read once, up front: the ceiling is the
+        // checkpoint's, not the host's, so no override reaches it — memory
+        // cannot make a position the model was never trained to address valid
+        // — and it is the family's own (D13), so only the checkpoint being
+        // loaded names it. A manifest that cannot be read leaves the ceiling
+        // at the Gemma one every model was refused above before Qwen4
+        // existed: the refusal below then reports the same manifest with its
+        // precise reason, and guessing a Qwen4 ceiling from a manifest nobody
+        // could read would admit exactly the kill this rule exists to prevent.
+        let profile: (config: ArchConfig, footprint: ModelFootprint)?
+        let manifestRefusal: String?
+        do {
+            profile = try readProfile()
+            manifestRefusal = nil
+        } catch {
+            profile = nil
+            manifestRefusal =
+                "The model's memory needs could not be read from its manifest: \(error)"
+        }
+        let ceiling = profile?.config.maxPositionEmbeddings
+            ?? ArchConfig.gemma4_26B_A4B.maxPositionEmbeddings
         guard maxContextTokens <= ceiling else {
             return ModelError.contextExceedsModel(
                 requested: maxContextTokens,
                 maximum: ceiling).description
         }
         guard environment[overrideEnvironmentKey] != "1" else { return nil }
-        let profile: (config: ArchConfig, footprint: ModelFootprint)
-        do {
-            profile = try readProfile()
-        } catch {
-            return "The model's memory needs could not be read from its manifest: \(error)"
-        }
+        guard let profile else { return manifestRefusal }
         let config = profile.config
-        guard maxContextTokens <= config.maxPositionEmbeddings else {
-            return ModelError.contextExceedsModel(
-                requested: maxContextTokens,
-                maximum: config.maxPositionEmbeddings).description
-        }
         guard case .needsMemory = ContextAdmission.availability(
             config: config,
             maxContext: maxContextTokens,

@@ -1,3 +1,4 @@
+import Foundation
 import TurboFieldfare
 
 public struct Args: Equatable, Sendable {
@@ -163,7 +164,8 @@ extension Args {
 
     options:
       --max-new <int>            Generated-token limit (default 1024).
-      --max-context <int>        Context limit in tokens (default 8192, max 262144).
+      --max-context <int>        Context limit in tokens (default 8192; the ceiling
+                                 is the model family's: 262144, or 1048576 for Qwen4).
       --temperature <float>      Sampling temperature (Gemma 0.2, Qwen 1.0; 0 = greedy).
       --top-k <int>              Top-k truncation, 1...256 (Gemma 64, Qwen 20; 0 = off).
       --top-p <float>            Nucleus truncation (default 0.95 for both families).
@@ -307,10 +309,9 @@ extension Args {
                 guard let parsed = Int(value), parsed > 0 else {
                     throw ArgsError.invalidValue(flag: flag, value: value)
                 }
-                let ceiling = ArchConfig.gemma4_26B_A4B.maxPositionEmbeddings
-                guard parsed <= ceiling else {
-                    throw ArgsError.contextExceedsModel(requested: parsed, maximum: ceiling)
-                }
+                // The ceiling is checked after the loop: it is the model
+                // family's (D13), and the family is named by the manifest the
+                // `--model` path leads to.
                 maxContext = parsed
             case "--temperature":
                 let value = try takeValue(argv, &index, flag: flag)
@@ -409,6 +410,17 @@ extension Args {
         }
 
         guard let model else { throw ArgsError.requiredMissing("--model") }
+        // The ceiling is the checkpoint's, and it is the family's own (D13):
+        // Gemma and Qwen3.6 answer 262,144, Qwen4 answers 1,048,576. The
+        // manifest names the family; a directory that cannot answer it is
+        // measured against the Gemma ceiling every model was refused above
+        // before Qwen4 existed, and the load would fail on that same manifest
+        // with its precise reason.
+        let ceiling = ContextAdmission.maxPositionCeiling(
+            modelDirectory: URL(fileURLWithPath: model))
+        guard maxContext <= ceiling else {
+            throw ArgsError.contextExceedsModel(requested: maxContext, maximum: ceiling)
+        }
         if prompt != nil && messagesFile != nil {
             throw ArgsError.mutuallyExclusive("--prompt", "--messages-file")
         }

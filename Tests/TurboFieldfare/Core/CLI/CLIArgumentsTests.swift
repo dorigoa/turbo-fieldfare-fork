@@ -1,4 +1,5 @@
 import Testing
+import Foundation
 import TurboFieldfare
 @testable import TurboFieldfareCLICore
 
@@ -383,6 +384,35 @@ import TurboFieldfare
         }
     }
 
+    /// D13: the ceiling is the model family's. A Qwen4 checkpoint carries
+    /// 1,048,576 positions, so the rungs above the 262,144 every other family
+    /// was held to are admitted here — and one past the Qwen4 ceiling is still
+    /// refused, now naming 1,048,576.
+    @Test func qwen4ContextsAboveTheGemmaCeilingAreAdmitted() throws {
+        let directory = try writeQwen4Manifest()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for context in [262_145, 524_288, 1_048_576] {
+            let arguments = try Args.parse([
+                "--model", directory.path,
+                "--prompt", "x",
+                "--max-context", String(context),
+            ])
+            #expect(arguments.maxContext == context)
+        }
+        do {
+            _ = try Args.parse([
+                "--model", directory.path,
+                "--prompt", "x",
+                "--max-context", "1048577",
+            ])
+            Issue.record("--max-context 1048577 was accepted above the Qwen4 ceiling")
+        } catch let error as ArgsError {
+            #expect(error == .contextExceedsModel(requested: 1_048_577, maximum: 1_048_576))
+        } catch {
+            Issue.record("unexpected error: \(error)")
+        }
+    }
+
     /// The early-read line reports per decode forward, and precision as the
     /// share of early reads used.
     @Test func earlyExpertReadFooterReportsPerForward() {
@@ -395,6 +425,66 @@ import TurboFieldfare
                 == "[early-read needed/tok=75.00 loaded-early/tok=20.00 reads/tok=29.00 precision=0.690]\n")
         #expect(earlyExpertReadFooter(EarlyExpertReadStats())
                 == "[early-read needed/tok=n/a loaded-early/tok=n/a reads/tok=n/a precision=n/a]\n")
+    }
+
+    /// Just the manifest, with the pinned Qwen4 constants (D1, D2, C4): the
+    /// CLI reads the family's ceiling from it, and never the weights.
+    private func writeQwen4Manifest() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gturbo-qwen4-cli-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: dir.appendingPathComponent("packed_experts"), withIntermediateDirectories: true)
+        func slot(_ bits: Int) -> [String: Any] {
+            ["weightBits": bits, "scheme": "affine", "scaleType": "BF16",
+             "biasType": "BF16", "groupSize": 64]
+        }
+        let zeroSHA = String(repeating: "0", count: 64)
+        let manifest: [String: Any] = [
+            "magic": "GTURBO", "versionMajor": 1, "versionMinor": 0,
+            "flags": ["streamingPresent": true, "turboQuantKV": false,
+                      "aneSharedExpert": false],
+            "modelID": "mlx-community/Qwen4-35B-A3B-4bit-text",
+            "modelFamily": "qwen4_moe",
+            "qwen4": [
+                "linearNumKeyHeads": 16, "linearNumValueHeads": 32,
+                "linearKeyHeadDim": 128, "linearValueHeadDim": 128,
+                "linearConvKernel": 4, "rmsNormEps": 1e-6,
+                "normWeightsShifted": true, "deltaNetGate": "sigmoid",
+                "routerDType": "bf16", "hcCount": 4, "hcLowRank": 256,
+                "indexerHeads": 4, "indexerHeadDim": 128, "indexerBudget": 2048,
+                "indexerCompressRatio": 4, "pleLayer": 1, "ngramSize": 3,
+                "ngramHeads": 16, "pleConvKernel": 4, "pleConvDilation": 3,
+                "maxPositionEmbeddings": 1_048_576,
+            ],
+            "arch": [
+                "hiddenSize": 2048, "ffnIntermediate": 512, "moeIntermediateSize": 512,
+                "numHeads": 16, "numKVHeads": 2, "numFullKVHeads": 2,
+                "headDim": 256, "fullHeadDim": 256, "vocabSize": 248_320,
+                "slidingWindow": 0, "finalLogitSoftcap": 0,
+                "ropeTheta": 10_000_000, "fullRopeTheta": 10_000_000,
+                "partialRotaryFactor": 0.25, "numLayers": 40,
+                "numExperts": 256, "topKExperts": 8,
+                "tieWordEmbeddings": false, "attentionKEqV": false,
+                "hiddenActivation": "silu",
+                "fullAttentionLayerMask": (0..<40).map { $0 % 4 == 3 ? 1 : 0 },
+            ],
+            "quant": [
+                "embedding": slot(4), "attention": slot(4), "router": slot(4),
+                "sharedExpert": slot(4), "routedExpert": slot(4),
+            ],
+            "files": [
+                "model_weights.bin": ["size": 1024, "sha256": zeroSHA],
+                "packed_experts/layout.json": ["size": 1024, "sha256": zeroSHA],
+            ],
+            "expertsPerLayer": 256,
+            "numLayers": 40,
+            "expertStride": 16_384,
+        ]
+        let data = try JSONSerialization.data(
+            withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: dir.appendingPathComponent("manifest.json"))
+        return dir
     }
 
 }

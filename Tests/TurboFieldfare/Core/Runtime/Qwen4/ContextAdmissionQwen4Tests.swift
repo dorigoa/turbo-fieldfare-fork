@@ -192,6 +192,28 @@ import Foundation
         #expect(readFootprint == .qwen4Provisional)
     }
 
+    // MARK: - Position ceiling (D13)
+
+    /// The ceiling every surface reads (D13): the family's own pinned
+    /// `max_position_embeddings`. Gemma and Qwen3.6 keep 262,144, so the
+    /// rungs above it — 524,288 and 1,048,576 — are Qwen4's alone.
+    @Test func theCeilingIsTheFamiliesOwn() {
+        #expect(ContextAdmission.maxPositionCeiling(forFamily: .gemma4) == 262_144)
+        #expect(ContextAdmission.maxPositionCeiling(forFamily: .qwen35Moe) == 262_144)
+        #expect(ContextAdmission.maxPositionCeiling(forFamily: .qwen4Moe) == 1_048_576)
+    }
+
+    /// The installed manifest names the ceiling; a directory that cannot
+    /// answer it keeps the Gemma one every surface had before Qwen4 existed.
+    @Test func theInstalledManifestNamesTheCeiling() throws {
+        let directory = try writeQwen4Manifest()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        #expect(ContextAdmission.maxPositionCeiling(modelDirectory: directory) == 1_048_576)
+        let missing = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gturbo-ceiling-missing-\(UUID().uuidString)")
+        #expect(ContextAdmission.maxPositionCeiling(modelDirectory: missing) == 262_144)
+    }
+
     /// Just the manifest, with the pinned Qwen4 constants (D1, D2, C4): no
     /// weights, layout or receipt are needed to size the model.
     private func writeQwen4Manifest() throws -> URL {

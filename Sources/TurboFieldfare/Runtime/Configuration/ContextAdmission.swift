@@ -171,6 +171,31 @@ public enum ContextAdmission {
         return (archConfig(forFamily: Self.family(of: manifest)), try footprint(of: manifest))
     }
 
+    // MARK: - Position ceiling (D13)
+
+    /// The largest position the family's checkpoint addresses (D13): the
+    /// pinned architecture's `max_position_embeddings`. Gemma and Qwen3.6
+    /// answer 262,144; Qwen4 answers 1,048,576, so the rungs above 262,144
+    /// are admitted only there. This is the ceiling, not the default: the
+    /// default context stays the one each surface already had.
+    public static func maxPositionCeiling(forFamily family: ModelFamily) -> Int {
+        archConfig(forFamily: family).maxPositionEmbeddings
+    }
+
+    /// The position ceiling of the model installed at `directoryURL` (D13),
+    /// from its manifest alone — a few kilobytes, never the weights. A
+    /// manifest that cannot be read answers the Gemma ceiling: every surface
+    /// refused those models above 262,144 before Qwen4 existed, the load fails
+    /// on the same manifest with its precise reason, and guessing a Qwen4
+    /// ceiling from a manifest nobody could read would admit a context the
+    /// host cannot even name.
+    public static func maxPositionCeiling(modelDirectory directoryURL: URL) -> Int {
+        guard let profile = try? admissionProfile(forModelDirectory: directoryURL) else {
+            return ArchConfig.gemma4_26B_A4B.maxPositionEmbeddings
+        }
+        return profile.config.maxPositionEmbeddings
+    }
+
     /// The family a manifest names. Absence means Gemma, the only family the
     /// pre-Qwen readers knew (C1); `ManifestReader` rejects any other string
     /// before a manifest loads, so the fallback here only covers a hand-built

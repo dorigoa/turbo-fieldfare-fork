@@ -181,6 +181,39 @@ import TurboFieldfare
                                             hostMemoryBytes: eightGigabyteHost, environment: [:]) == nil)
     }
 
+    /// D13: the Qwen4 checkpoint addresses 1,048,576 positions, so the rungs
+    /// above the 262,144 every other family was held to are admitted here —
+    /// sized with the Qwen4 geometry. One past the Qwen4 ceiling is still
+    /// refused, naming 1,048,576, and the diagnostic override cannot reach it.
+    @Test func qwen4ContextsAboveTheGemmaCeilingAreAdmitted() throws {
+        let directory = try writeQwen4Manifest()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let largeHost: UInt64 = 64 << 30
+        for context in [524_288, 1_048_576] {
+            #expect(DecodeLoadAdmission.refusal(
+                modelDirectory: directory, maxContextTokens: context,
+                hostMemoryBytes: largeHost, environment: [:]) == nil, "context \(context)")
+        }
+        let refusal = try #require(DecodeLoadAdmission.refusal(
+            modelDirectory: directory, maxContextTokens: 1_048_577,
+            hostMemoryBytes: largeHost,
+            environment: [DecodeLoadAdmission.overrideEnvironmentKey: "1"]))
+        #expect(refusal.contains("1048577"))
+        #expect(refusal.contains("1048576"))
+    }
+
+    /// D13: the rungs above 262,144 are Qwen4's alone. Qwen3.6 keeps the
+    /// 262,144 ceiling and is refused them with the same string as before.
+    @Test func qwen36IsStillCappedAtTheGemmaCeiling() throws {
+        let directory = try writeQwenManifest()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let refusal = try #require(DecodeLoadAdmission.refusal(
+            modelDirectory: directory, maxContextTokens: 524_288,
+            hostMemoryBytes: 64 << 30, environment: [:]))
+        #expect(refusal.contains("524288"))
+        #expect(refusal.contains("262144"))
+    }
+
     /// The default footprint parameter is the 4-bit pack's, so callers that
     /// predate variants keep their answers.
     @Test func theexplicitFootprintDefaultsToTheFourBitPack() {
@@ -304,6 +337,64 @@ import TurboFieldfare
             "files": [
                 "model_weights.bin": ["size": 0, "sha256": zeroSHA],
                 "packed_experts/layout.json": ["size": 2, "sha256": zeroSHA],
+            ],
+            "expertsPerLayer": 256,
+            "numLayers": 40,
+            "expertStride": UInt64(getpagesize()),
+        ]
+        try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys])
+            .write(to: directory.appendingPathComponent("manifest.json"))
+        return directory
+    }
+
+    /// Just the manifest, with the pinned Qwen4 constants (D1, D2, C4): the
+    /// family and its 1,048,576 ceiling are read from it alone.
+    private func writeQwen4Manifest() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("admission-qwen4-\(UUID().uuidString).gturbo")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: directory.appendingPathComponent("packed_experts"), withIntermediateDirectories: true)
+        func slot(_ weightBits: Int) -> [String: Any] {
+            ["weightBits": weightBits, "scheme": "affine", "scaleType": "BF16",
+             "biasType": "BF16", "groupSize": Quantization.groupSize]
+        }
+        let zeroSHA = String(repeating: "0", count: 64)
+        let manifest: [String: Any] = [
+            "magic": "GTURBO", "versionMajor": 1, "versionMinor": 0,
+            "flags": ["streamingPresent": true],
+            "modelID": "mlx-community/Qwen4-35B-A3B-4bit-text",
+            "modelFamily": "qwen4_moe",
+            "qwen4": [
+                "linearNumKeyHeads": 16, "linearNumValueHeads": 32,
+                "linearKeyHeadDim": 128, "linearValueHeadDim": 128,
+                "linearConvKernel": 4, "rmsNormEps": 1e-6,
+                "normWeightsShifted": true, "deltaNetGate": "sigmoid",
+                "routerDType": "bf16", "hcCount": 4, "hcLowRank": 256,
+                "indexerHeads": 4, "indexerHeadDim": 128, "indexerBudget": 2048,
+                "indexerCompressRatio": 4, "pleLayer": 1, "ngramSize": 3,
+                "ngramHeads": 16, "pleConvKernel": 4, "pleConvDilation": 3,
+                "maxPositionEmbeddings": 1_048_576,
+            ],
+            "arch": [
+                "hiddenSize": 2048, "ffnIntermediate": 512, "moeIntermediateSize": 512,
+                "numHeads": 16, "numKVHeads": 2, "numFullKVHeads": 2,
+                "headDim": 256, "fullHeadDim": 256, "vocabSize": 248_320,
+                "slidingWindow": 0, "finalLogitSoftcap": 0,
+                "ropeTheta": 10_000_000, "fullRopeTheta": 10_000_000,
+                "partialRotaryFactor": 0.25, "numLayers": 40,
+                "numExperts": 256, "topKExperts": 8,
+                "tieWordEmbeddings": false, "attentionKEqV": false,
+                "hiddenActivation": "silu",
+                "fullAttentionLayerMask": (0..<40).map { $0 % 4 == 3 ? 1 : 0 },
+            ],
+            "quant": [
+                "embedding": slot(4), "attention": slot(4), "router": slot(4),
+                "sharedExpert": slot(4), "routedExpert": slot(4),
+            ],
+            "files": [
+                "model_weights.bin": ["size": 0, "sha256": zeroSHA],
+                "packed_experts/layout.json": ["size": 0, "sha256": zeroSHA],
             ],
             "expertsPerLayer": 256,
             "numLayers": 40,

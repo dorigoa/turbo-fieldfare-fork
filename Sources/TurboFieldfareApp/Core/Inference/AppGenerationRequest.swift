@@ -93,11 +93,15 @@ public struct AppGenerationRequest: Equatable, Sendable {
         guard maxContextTokens > 0 else {
             throw AppInferenceError.invalidRequest("Max context must be greater than zero.")
         }
-        // The checkpoint's `max_position_embeddings`. Above it the model is
-        // being asked for a position it was never trained to address, which no
-        // amount of memory makes valid, so this is refused here rather than
-        // discovered as a KV allocation the runtime then throws on.
-        let modelCeiling = ArchConfig.gemma4_26B_A4B.maxPositionEmbeddings
+        // The checkpoint's `max_position_embeddings`, of the model's family
+        // (D13): Gemma and Qwen3.6 answer 262,144, Qwen4 answers 1,048,576.
+        // Above it the model is being asked for a position it was never
+        // trained to address, which no amount of memory makes valid, so this
+        // is refused here rather than discovered as a KV allocation the
+        // runtime then throws on. The family comes from the installed
+        // manifest; a directory that cannot answer it keeps the Gemma ceiling
+        // this surface had before Qwen4 existed.
+        let modelCeiling = ContextAdmission.maxPositionCeiling(modelDirectory: modelDirectory)
         guard maxContextTokens <= modelCeiling else {
             throw AppInferenceError.invalidRequest(
                 "Max context \(maxContextTokens) is above the model's "

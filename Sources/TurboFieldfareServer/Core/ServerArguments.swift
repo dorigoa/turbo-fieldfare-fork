@@ -33,6 +33,13 @@ public struct ServerArguments: Equatable, Sendable {
     public static let allowedMaxContext = [
         4_096, 8_192, 16_384, 32_768, 65_536, 98_304, 131_072, 196_608, 262_144,
     ]
+    /// The rungs above the 262,144 ceiling that only the Qwen4 family
+    /// addresses (D13): its checkpoint carries 1,048,576 positions. Admitted
+    /// only when the installed manifest is a Qwen4 one — the `qwen4Affine4`
+    /// profile is its witness, since the manifest codec refuses that profile
+    /// for any other family — and every other family is refused these exactly
+    /// as it was before they existed.
+    public static let qwen4OnlyMaxContext = [524_288, 1_048_576]
     public static let unbackedContextOverrideVariable = "TURBO_FIELDFARE_ALLOW_UNBACKED_CONTEXT"
     public static let defaultHost = "127.0.0.1"
 
@@ -56,7 +63,8 @@ public struct ServerArguments: Equatable, Sendable {
                                  for a 4-bit model; an 8-bit model uses its
                                  manifest's model ID).
       --max-context <tokens>     4096, 8192, 16384, 32768, 65536, 98304,
-                                 131072, 196608, or 262144 (default 16384).
+                                 131072, 196608, or 262144 (default 16384);
+                                 a Qwen4 model also admits 524288 and 1048576.
                                  Contexts exceeding the host memory budget are refused;
                                  the budget follows the model's variant.
                                  TURBO_FIELDFARE_ALLOW_UNBACKED_CONTEXT=1 overrides this.
@@ -150,6 +158,7 @@ public struct ServerArguments: Equatable, Sendable {
         var logOutput = ServerLogOutput.stdout
         var progressLogInterval = 3
         var acceptAnyModel = false
+        var maxContextIsQwen4Only = false
         var index = 0
         while index < input.count {
             let flag = input[index]
@@ -186,10 +195,15 @@ public struct ServerArguments: Equatable, Sendable {
                 modelID = value
             case "--max-context":
                 guard let parsed = Int(value),
-                      allowedMaxContext.contains(parsed) else {
+                      allowedMaxContext.contains(parsed)
+                        || qwen4OnlyMaxContext.contains(parsed) else {
                     throw ServerArgumentError.invalid("--max-context is not supported")
                 }
                 maxContext = parsed
+                // The Qwen4-only rungs are refused below once the manifest
+                // names the family; every other value is accepted here exactly
+                // as it always was.
+                maxContextIsQwen4Only = qwen4OnlyMaxContext.contains(parsed)
             case "--queue-limit":
                 guard let parsed = Int(value), parsed > 0 else {
                     throw ServerArgumentError.invalid("--queue-limit must be positive")
@@ -284,6 +298,15 @@ public struct ServerArguments: Equatable, Sendable {
             modelVariant = try readModelVariant(URL(fileURLWithPath: model).standardizedFileURL)
         } catch {
             throw ServerArgumentError.invalid("--model manifest is not usable: \(error)")
+        }
+        // D13: the rungs above 262,144 belong to the family that addresses
+        // them. The `qwen4Affine4` profile witnesses the Qwen4 family — the
+        // manifest codec refuses that profile for any other one — and a
+        // directory without a manifest is not a Qwen4 one: the load reports
+        // that with the precise reason, as it did before. The refusal is the
+        // same string the parser gave these values before they existed.
+        if maxContextIsQwen4Only, modelVariant?.profile != .qwen4Affine4 {
+            throw ServerArgumentError.invalid("--max-context is not supported")
         }
         // Refused here rather than at load: the KV allocation for a context the
         // host cannot back fails deep inside the runtime, after the model has
