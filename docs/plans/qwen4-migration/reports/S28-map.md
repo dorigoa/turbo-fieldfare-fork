@@ -5,54 +5,50 @@ Flusso: App (`TurboFieldfareMacApp.swift:110` usa `DecodeServiceInferenceClient`
 → `MultimodalConversation`. L'app non carica mai un modello in-process.
 
 ## Caricamento — `Sources/TurboFieldfareApp/Core/Inference/RealInferenceClient.swift`
-- `family(of manifest:)` :584–587 — mappa `modelFamily`; oggi solo
-  `qwen35Moe`, ogni altro valore → `.gemma4`. Qwen4 (`qwen4_moe`) deve entrare qui.
-- Load :450–533 — `LanguageModelRunnerFactory.make` :490 (ramo `.qwen4Moe` già
-  presente in `Runtime/Inference/LanguageModelRunnerFactory.swift:40–41` →
-  `Qwen4ForwardRunner`; `loadTokenizer(family:)` :55–56 → `Qwen4Tokenizer.load`),
-  poi `Self.promptRenderer(family:tokenizer:)` :495 e `promptRenderer =` :532.
-- `loadTokenizer(family:for:)` :553–580 — switch su famiglia; `.qwen4Moe` :574–578
-  fallisce chiuso («Qwen4 support is not available in this build yet»). Ramo da
-  scrivere: attendersi `Qwen4Tokenizer`.
-- `promptRenderer(family:tokenizer:enableThinking:)` :598–627 — `.qwen35Moe`
-  :609–619 costruisce `QwenConversationPromptRenderer(tokenizer:enableThinking:)`;
-  `.qwen4Moe` :622–625 fallisce chiuso. Ramo da scrivere per Qwen4.
-- `reasoningBudget(for:tokenizer:)` :636–643 — ritorna nil se il tokenizer non è
-  `QwenTokenizer`: per Qwen4 è già nil (D11, nessun `ReasoningDepth`). Non toccare.
-- `run(request:...)` :985+ — `turnRenderer` :1022–1033: se `request.enableThinking
+(righe aggiornate dopo il passo 2)
+- `family(of manifest:)` :586 — ora mappa ogni famiglia nota su sé stessa
+  (`ModelFamily(rawValue:) ?? .gemma4`); `qwen4_moe` → `.qwen4Moe` (fatto).
+- Load :450–533 — `LanguageModelRunnerFactory.make` :490 (ramo `.qwen4Moe` →
+  `Qwen4ForwardRunner`); `loadTokenizer(family:)` della factory → `Qwen4Tokenizer.load`.
+- `loadTokenizer(family:for:)` :553 — ramo `.qwen4Moe` :574: attende
+  `Qwen4Tokenizer` (fatto, fail-closed sugli altri tipi).
+- `promptRenderer(family:tokenizer:enableThinking:)` :600 — ramo `.qwen4Moe`
+  :621 costruisce `Qwen4ConversationPromptRenderer(tokenizer:reasoningEffort:)`
+  con `enableThinking ? .high : .off` (pontino fino al passo 3).
+- `reasoningBudget(for:tokenizer:)` :647 — nil per Qwen4 (D11). Non toccare.
+- `run(request:...)` :1005 — `turnRenderer` :1043: se `request.enableThinking
   == false` ricostruisce il renderer con `enableThinking: false`, altrimenti usa
-  quello di sessione. Per Qwen4 l'effort deve selezionare il renderer qui.
-- `runConversationTurn` :890–985 — `conversationForTurn(request)` :859–889 crea
-  `MultimodalConversation(model:context:renderer:tokenizer:runner:scratch:...)`
-  :880; `await conversation.setPromptRenderer(renderer)` :911 prima di codificare;
-  `conversation.send(parts:images:config:prefillConfig:reasoningBudget:
-  checkCancellation:shouldStop:onThinking:onProgress:)` :936–948.
--Guard immagini D12 :702 e :903 (`loadedFamily == .gemma4`): Qwen4 già rifiutato.
+  quello di sessione. Passo 3: l'effort della richiesta deve selezionare il
+  renderer qui (ramo Qwen4).
+- `runConversationTurn` :907 — `conversationForTurn` :875 crea
+  `MultimodalConversation(...)`; `setPromptRenderer(renderer)` prima di
+  codificare; `conversation.send(...onThinking:onProgress:)`.
+- Guard immagini D12 :714 e :919 (`loadedFamily == .gemma4`): Qwen4 rifiutato.
 
 ## Conversazione — `Sources/TurboFieldfare/Runtime/Generation/`
 - `MultimodalConversation.swift`: `setPromptRenderer(_:)` :400; `send(...)`
   pubblico :515–533 (passa `reasoningBudget`, `onThinking`); interno :559+;
-  `ConversationThinkingStream` :625.
+  `ConversationThinkingStream` :625. Dal passo 2 il loop `.token` passa
+  `consume(tokenID: id, delta: delta)` :689+.
 - D7 `rewind`: `MultimodalConversationKVRecovery.restoreAfterFailure` :185–207 e
   `trimHiddenStopTokens` :209–239 propagano `QwenRewindError.rewindUnsupported`;
-  i catch a :722 e :767 ricostruiscono il KV dai token registrati (prefill
-  completo). `Qwen4ForwardRunner.rewind(to:)`
-  (`Runtime/Inference/Qwen4/Qwen4ForwardRunner.swift:2905–2909`) lancia lo stesso
-  `QwenRewindError`: il percorso Qwen4 entra già dentro questi meccanismi generici.
-- `ConversationPromptRenderer.swift`: protocollo :13–25
-  (`firstTurnTokens(text:)`, `continuationTokens(userText:)`,
-  `makeAssistantDecoder()`); `ConversationAssistantDecoder` :39–48 (stream a
-  frammenti stringa: `onReasoning`, `consume(_ fragment:)`, `finish()`);
-  `ConversationThinkingStream` :57+; `QwenConversationPromptRenderer` :164–196
-  (decoder `QwenAssistantDecoder(allowedTools: [], insideReasoning:)`).
+  i catch a :727 e :772 ricostruiscono il KV dai token registrati (prefill
+  completo). `Qwen4ForwardRunner.rewind(to:)` lancia lo stesso `QwenRewindError`:
+  il percorso Qwen4 entra nei meccanismi generici (verificato nel passo 2).
+- `ConversationPromptRenderer.swift`: protocollo `ConversationPromptRenderer`
+  :13–25; `ConversationAssistantDecoder` :36+ (`onReasoning`,
+  `consume(_ fragment:)`, `consume(tokenID:delta:)` — aggiunto al passo 2,
+  default che ignora l'ID —, `finish()`); `ConversationThinkingStream` :69+
+  (ha ora entrambi i consume); `QwenConversationPromptRenderer` (3.6) in coda.
+- `Qwen4ConversationPromptRenderer.swift` (nuovo, passo 2):
+  `Qwen4ConversationPromptRenderer(tokenizer:reasoningEffort:)` (default
+  `.high`) renderizza con `Qwen4ChatFormat`; `Qwen4ConversationDecoderAdapter`
+  adotta `Qwen4AssistantDecoder` (ID-driven), semina THINK + /THINK se `off`,
+  tail col sentinello `-1`; tool call → errore chiuso via lo stream.
 - Qwen4 da S10/S11/S24 (`Tokenization/Qwen4/`): `Qwen4ChatFormat.encode`
-  (`Qwen4ChatFormat.swift:71`), `tokenIDs(for:)` :78,
-  `encodeTextContinuation(userContent:...)` :357 (continuazioni S11);
+  (`Qwen4ChatFormat.swift:71`), `encodeTextContinuation(userContent:...)` :357;
   `Qwen4ReasoningEffort`/`Qwen4ChatOptions` in `Qwen4ChatTypes.swift`;
-  `Qwen4AssistantDecoder` (`Qwen4AssistantDecoder.swift`) è guidato dagli ID:
-  `consume(tokenID: Int32, delta: String)` :68, `finish()` :139, init :59 —
-  serve un adattatore al protocollo a stringhe, con il THINK mai nel contenuto
-  visibile (D11). Server reference: `ServerInference.swift:1248–1251`.
+  `Qwen4AssistantDecoder.consume(tokenID:delta:)` :68, `finish()` :139.
 
 ## Interruttore e indicatore "Thinking…"
 - `AppModel.swift`: `thinkingEnabled` :132, `savedThinkingEnabled` :63, reload al
@@ -95,13 +91,19 @@ Flusso: App (`TurboFieldfareMacApp.swift:110` usa `DecodeServiceInferenceClient`
 - Default campionamento per effort: `Runtime/Generation/FamilySamplingDefaults.swift:27–33`.
 
 ## Dove Qwen4 deve entrare (riepilogo)
-- Passo 2: `family(of:)` :584; ramo `.qwen4Moe` in `loadTokenizer` e
-  `promptRenderer` (nuovo `Qwen4ConversationPromptRenderer` in
-  `Runtime/Generation/`, rami per famiglia ammessi dalla scheda); adattatore
-  decoder Qwen4→stringhe; D7 già coperto dai meccanismi generici.
+- Passo 2 (fatto, 3a54a92): `family(of:)`, rami `.qwen4Moe` di `loadTokenizer`
+  e `promptRenderer`, `Qwen4ConversationPromptRenderer` + adattatore decoder
+  in `Runtime/Generation/`, ID passato nei due loop; D7 coperto dai
+  meccanismi generici. Pontino: `promptRenderer` mappa `enableThinking`
+  su `.off`/`.high` finché il passo 3 non porta l'effort nativo.
 - Passo 3: `reasoningEffort` opzionale in `DecodeGenerationRequest` +
   pass-through nei due client + `AppGenerationRequest`; effort picker in
-  InspectorView al posto del Toggle per Qwen4; chiave settings additiva;
-  `turnRenderer` in `run` selezionato dall'effort.
+  InspectorView al posto del Toggle per Qwen4 (`isThinkingControlAvailable`
+  :1589 oggi solo `.qwen36`); chiave settings additiva (schema:
+  `thinkingEnabledQwen4` :70); `turnRenderer` in `run` (:1043) selezionato
+  dall'effort — il renderer Qwen4 lo accetta già
+  (`Qwen4ConversationPromptRenderer(tokenizer:reasoningEffort:)`); ricordare
+  `AppModelVariant.defaultSampling(reasoningEffort:)` e la regola
+  «a default l'override sparisce» di `MacAppSettings.setSampling`.
 - Passo 4: verifica che history/continuabilità usino il `modelID` Qwen4 (git
   per il resto invariato); test.
