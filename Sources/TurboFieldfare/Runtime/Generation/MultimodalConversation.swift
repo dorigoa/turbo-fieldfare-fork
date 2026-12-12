@@ -686,7 +686,12 @@ public actor MultimodalConversation {
                     case .token(let index, let id, let delta):
                         guard decodingFailure == nil else { break }
                         do {
-                            let visible = try thinkingStream.consume(delta)
+                            // The ID rides along (S28 step 2): Qwen4's
+                            // decoder is token-ID driven, while the string
+                            // decoders ignore it through the protocol's
+                            // default, so every family's path is unchanged.
+                            let visible = try thinkingStream.consume(tokenID: id,
+                                                                     delta: delta)
                             if !visible.isEmpty {
                                 text += visible
                                 onProgress?(.token(index: index, id: id, delta: visible))
