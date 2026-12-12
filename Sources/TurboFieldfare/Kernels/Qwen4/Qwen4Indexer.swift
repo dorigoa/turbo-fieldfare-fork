@@ -144,7 +144,9 @@ final class Qwen4Indexer {
 
     /// `qwen4_indexer_merge`: the global top-512 per query.
     ///
-    /// One threadgroup of 128 threads per query. Writes `blockIds` the
+    /// One threadgroup of 128 threads per query, folding the slice lists
+    /// into a running top 512 in parallel (bitonic half-cleaner + merge,
+    /// see `qwen4_indexer.metal`). Writes `blockIds` the
     /// `Int32 [T][512]` selection in total order (score descending, ties by
     /// lowest block id) and `dense` the `UInt32 [T]` flag: 1 when
     /// `nc ≤ 512` — in that case `blockIds` holds `0 .. nc−1` (every
@@ -169,7 +171,7 @@ final class Qwen4Indexer {
         enc.setBuffer(dense,      offset: denseOffset,      index: 5)
         var ns = UInt32(numSlices)
         enc.setBytes(&ns, length: MemoryLayout<UInt32>.size, index: 6)
-        // Grid: x = query; 128 threads (thread 0 runs the reservoir).
+        // Grid: x = query; 128 threads fold the slice lists together.
         enc.dispatchThreadgroups(MTLSize(width: queries, height: 1, depth: 1),
                                  threadsPerThreadgroup: MTLSize(width: 128,
                                                                 height: 1,

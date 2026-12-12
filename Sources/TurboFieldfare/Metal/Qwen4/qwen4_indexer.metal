@@ -172,20 +172,28 @@ void qwen4_indexer_prepare(
 //   the final 512th, so the slice's best 512 always survive. The output is
 //   the slice's top min(512, blocks) in total order.
 //
-//   qwen4_indexer_merge: one threadgroup (128 threads) per query. Thread 0
-//   streams the slices' candidate lists into an exact 512-reservoir
-//   (append until full, then replace the worst under the total order);
-//   because each slice's list already holds that slice's best 512, the
-//   reservoir holds the global best 512. The threadgroup then bitonic-sorts
-//   the 512 and writes blockIds[q][0..512) (Int32, total order) plus the
-//   dense flag: nc ≤ 512 → dense = 1 and the ids are 0..nc−1 (every block,
+//   qwen4_indexer_merge: one threadgroup (128 threads) per query. The
+//   threadgroup keeps a running top 512 R, best first (512 sentinels at
+//   the start), and folds in each non-empty slice list L (best first, as
+//   select writes it) in parallel: R[i] ← better(R[i], L[511 − i]) is
+//   exactly the top 512 of R ∪ L as a bitonic sequence (Batcher's
+//   half-cleaner; ids are unique, so the total order is strict), and a
+//   9-stage bitonic merge puts it back in best-first order. It writes
+//   blockIds[q][0..512) (Int32, total order) plus the dense flag:
+//   nc ≤ 512 → dense = 1 and the ids are 0..nc−1 (every block,
 //   S = {0..p}); otherwise dense = 0.
+//
+//   Before 2026-12-12 thread 0 ran an exact 512-reservoir alone, scanning
+//   all 512 slots for the worst at every candidate: 307 ms per layer for a
+//   decode at 31K positions and 1.3 s at 130K (M4 Max), which was nearly
+//   all of the long-context decode time. The fold gives the same 512 ids
+//   in the same order.
 //
 // Exactness: the per-slice top 512 contains every block of the slice that
 // is in the global top 512 (a rejected block is worse than the slice's
-// 512th, hence worse than the global 512th), and the merge reservoir keeps
-// the best 512 of their union. Ties are resolved by the lowest id in both
-// kernels, matching the CPU reference `Qwen4IndexerRef.selectTopBlocks`.
+// 512th, hence worse than the global 512th), and each fold keeps the best
+// 512 of R ∪ L. Ties are resolved by the lowest id in both kernels,
+// matching the CPU reference `Qwen4IndexerRef.selectTopBlocks`.
 // ============================================================================
 
 constant constexpr uint kQwen4IndexerSelectThreads = 128;
@@ -223,6 +231,25 @@ static inline void qwen4_indexer_bitonic(threadgroup float* s,
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }
+    }
+}
+
+// Bitonic merge of a bitonic sequence of (score, id) pairs into best-first
+// order: the half-cleaners at distances n/2, n/4, …, 1, each moving the
+// better of a pair to the lower index. n is a power of two; every thread of
+// the 128-thread threadgroup calls it (the barriers are inside).
+static inline void qwen4_indexer_bitonic_merge(threadgroup float* s,
+                                               threadgroup uint* i,
+                                               uint n, uint tid) {
+    for (uint j = n >> 1; j > 0; j >>= 1) {
+        for (uint idx = tid; idx < n; idx += kQwen4IndexerSelectThreads) {
+            const uint l = idx ^ j;
+            if (l > idx && qwen4_indexer_better(s[l], i[l], s[idx], i[idx])) {
+                const float ts = s[idx]; s[idx] = s[l]; s[l] = ts;
+                const uint ti = i[idx]; i[idx] = i[l]; i[l] = ti;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 }
 
@@ -364,8 +391,8 @@ void qwen4_indexer_select(
 // ----------------------------------------------------------------------------
 // Merge: per query, the global top 512 of the slices' candidates.
 // `blockIds` [T][512] Int32 (total order, best first), `dense` [T] UInt32
-// (1 when nc ≤ 512). Thread 0 runs the reservoir alone; the sort and the
-// write are parallel.
+// (1 when nc ≤ 512). The whole threadgroup keeps a running top 512 `R`,
+// best first, and folds in one slice list at a time (see the header).
 // ----------------------------------------------------------------------------
 [[kernel]]
 void qwen4_indexer_merge(
@@ -379,9 +406,10 @@ void qwen4_indexer_merge(
     uint2 tgid  [[threadgroup_position_in_grid]],   // x = query
     uint2 tid2  [[thread_position_in_threadgroup]]
 ) {
-    threadgroup float ms[512];
+    threadgroup float ms[512];   // R: the running top 512, best first
     threadgroup uint  mi[512];
-    threadgroup uint  mCntSlot;
+    threadgroup float bs[512];   // the next slice list, reversed
+    threadgroup uint  bi[512];
 
     const uint tid = tid2.x;
     const uint query = tgid.x;
@@ -397,55 +425,49 @@ void qwen4_indexer_merge(
         return;
     }
 
-    if (tid == 0) {
-        // Exact 512-reservoir over the union of the slices' lists: each
-        // slice's list already holds that slice's best 512 under the total
-        // order, so the reservoir's final 512 are the global best 512.
-        uint mCnt = 0;
-        for (uint s = 0; s < slices; s++) {
-            const size_t cBase = (size_t(query) * slices + s) * 512u;
-            const uint c = candCount[query * slices + s];
-            for (uint i = 0; i < c; i++) {
-                const float sc = candScore[cBase + i];
-                const uint id = candId[cBase + i];
-                if (mCnt < 512u) {
-                    ms[mCnt] = sc;
-                    mi[mCnt] = id;
-                    mCnt++;
-                } else {
-                    // The worst slot: the entry that is not better than any
-                    // other under the total order.
-                    uint worst = 0;
-                    for (uint j = 1; j < 512u; j++) {
-                        if (!qwen4_indexer_better(ms[j], mi[j],
-                                                  ms[worst], mi[worst])) {
-                            worst = j;
-                        }
-                    }
-                    if (qwen4_indexer_better(sc, id, ms[worst], mi[worst])) {
-                        ms[worst] = sc;
-                        mi[worst] = id;
-                    }
-                }
+    // R starts as 512 sentinels, worse than every real candidate (real
+    // scores are sums of ReLUs, so ≥ 0).
+    for (uint i = tid; i < 512u; i += kQwen4IndexerSelectThreads) {
+        ms[i] = -1e30f;
+        mi[i] = 0xFFFFFFFFu;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    for (uint s = 0; s < slices; s++) {
+        // Every thread reads the same count, so the branch and the
+        // barriers below stay uniform across the threadgroup.
+        const uint c = candCount[query * slices + s];
+        if (c == 0u) {
+            continue;
+        }
+        const size_t cBase = (size_t(query) * slices + s) * 512u;
+        // The slice list (best first, `c` entries) loaded reversed and
+        // padded with sentinels: bs[i] = list[511 − i].
+        for (uint i = tid; i < 512u; i += kQwen4IndexerSelectThreads) {
+            const uint src = 511u - i;
+            if (src < c) {
+                bs[i] = candScore[cBase + src];
+                bi[i] = candId[cBase + src];
+            } else {
+                bs[i] = -1e30f;
+                bi[i] = 0xFFFFFFFFu;
             }
         }
-        mCntSlot = mCnt;
-        dense[query] = 0;
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    // Defensive padding: the reservoir always fills when nc > 512 (the
-    // slices' lists hold at least min(nc, 512) entries between them), but
-    // pad so the sort below is always over 512 valid-or-sentinel pairs.
-    if (tid == 0 && mCntSlot < 512u) {
-        for (uint i = mCntSlot; i < 512u; i++) {
-            ms[i] = -1e30f;
-            mi[i] = 0xFFFFFFFFu;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        // Half-cleaner: the better of R[i] and list[511 − i]. The result
+        // holds exactly the top 512 of R ∪ list, as a bitonic sequence.
+        for (uint i = tid; i < 512u; i += kQwen4IndexerSelectThreads) {
+            if (qwen4_indexer_better(bs[i], bi[i], ms[i], mi[i])) {
+                ms[i] = bs[i];
+                mi[i] = bi[i];
+            }
         }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        // Bitonic merge back into best-first order.
+        qwen4_indexer_bitonic_merge(ms, mi, 512u, tid);
     }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    qwen4_indexer_bitonic(ms, mi, 512u, tid);
 
+    if (tid == 0) { dense[query] = 0; }
     for (uint i = tid; i < 512u; i += kQwen4IndexerSelectThreads) {
         blockIds[query * 512u + i] = int(mi[i]);
     }
