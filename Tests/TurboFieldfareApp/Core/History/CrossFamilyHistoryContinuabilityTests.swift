@@ -3,10 +3,12 @@ import Testing
 import TurboFieldfare
 @testable import TurboFieldfareAppCore
 
-/// S25 step 7: the two catalog families separate stored chats the way the
-/// quantization variants already did — one `modelID`, one rule. The identities
-/// here are not hand-built: each comes out of an installed manifest through
-/// the app's own provider, so the test proves the whole chain (manifest →
+/// S25 step 7: the catalog families separate stored chats the way the
+/// quantization variants already did — one `modelID`, one rule. Qwen4 joined
+/// in S28 step 4 through the same mechanism: its manifest names its own
+/// `modelID`, and the rule keys on that alone. The identities here are not
+/// hand-built: each comes out of an installed manifest through the app's own
+/// provider, so the test proves the whole chain (manifest →
 /// `ConversationIdentity` → `ConversationContinuability`) rather than one
 /// field chosen to differ.
 @Suite struct CrossFamilyConversationIdentityTests {
@@ -34,19 +36,24 @@ import TurboFieldfare
 
     @Test func eachFamilyManifestCarriesItsOwnIdentityAndRefusesTheOther() throws {
         let qwen = try install("qwen-identity", .qwen36)
+        let qwen4 = try install("qwen4-identity", .qwen4)
         let gemma = try install("gemma-identity", .int4)
         defer {
             try? FileManager.default.removeItem(at: qwen)
+            try? FileManager.default.removeItem(at: qwen4)
             try? FileManager.default.removeItem(at: gemma)
         }
 
         let qwenIdentity = try ConversationIdentity.forModelDirectory(qwen)
+        let qwen4Identity = try ConversationIdentity.forModelDirectory(qwen4)
         let gemmaIdentity = try ConversationIdentity.forModelDirectory(gemma)
         #expect(qwenIdentity.modelID == AppModelVariant.qwen36.repoID)
+        #expect(qwen4Identity.modelID == AppModelVariant.qwen4.repoID)
         #expect(gemmaIdentity.modelID == AppModelVariant.int4.repoID)
-        // Both modelIDs name a catalog variant, so a refused row can say
+        // Every modelID names a catalog variant, so a refused row can say
         // "recorded with Qwen3.6-35B-A3B" instead of "a different model".
         #expect(AppModelVariant.variant(forRepoID: qwenIdentity.modelID) == .qwen36)
+        #expect(AppModelVariant.variant(forRepoID: qwen4Identity.modelID) == .qwen4)
         #expect(AppModelVariant.variant(forRepoID: gemmaIdentity.modelID) == .int4)
 
         // Cross-family: refused in both directions, on the model alone.
@@ -63,13 +70,34 @@ import TurboFieldfare
         #expect(ConversationContinuability.evaluate(
             meta: meta(recordedWith: gemmaIdentity), currentContext: 8_192,
             identity: gemmaIdentity) == .continuable)
+
+        // S28 step 4: Qwen4 is a third family under the same rule — its own
+        // modelID, refused against both older families in both directions,
+        // and continuable only under its own manifest.
+        #expect(ConversationContinuability.evaluate(
+            meta: meta(recordedWith: qwen4Identity), currentContext: 8_192,
+            identity: qwenIdentity) == .cannotReplay(reason: .differentModel))
+        #expect(ConversationContinuability.evaluate(
+            meta: meta(recordedWith: qwenIdentity), currentContext: 8_192,
+            identity: qwen4Identity) == .cannotReplay(reason: .differentModel))
+        #expect(ConversationContinuability.evaluate(
+            meta: meta(recordedWith: qwen4Identity), currentContext: 8_192,
+            identity: gemmaIdentity) == .cannotReplay(reason: .differentModel))
+        #expect(ConversationContinuability.evaluate(
+            meta: meta(recordedWith: gemmaIdentity), currentContext: 8_192,
+            identity: qwen4Identity) == .cannotReplay(reason: .differentModel))
+        #expect(ConversationContinuability.evaluate(
+            meta: meta(recordedWith: qwen4Identity), currentContext: 8_192,
+            identity: qwen4Identity) == .continuable)
     }
 }
 
 /// The same rule one level up: with one family installed, a chat recorded
-/// with the other opens readable and stays read-only — a Gemma chat under
-/// Qwen, and a Qwen chat under Gemma. The running model reads its identity
-/// from the directory's own manifest, exactly as it does outside tests.
+/// with another opens readable and stays read-only — a Gemma chat under
+/// Qwen, a Qwen chat under Gemma, and since S28 step 4 the Qwen4 pairs in
+/// both directions against both older families. The running model reads its
+/// identity from the directory's own manifest, exactly as it does outside
+/// tests.
 @Suite(.serialized) struct CrossFamilyHistoryReadOnlyTests {
     private let thirtyTwoGigabyteHost: UInt64 = 32 << 30
 
@@ -77,6 +105,10 @@ import TurboFieldfare
     @Test(arguments: [
         (loaded: AppModelVariant.qwen36, recorded: AppModelVariant.int4),
         (loaded: AppModelVariant.int4, recorded: AppModelVariant.qwen36),
+        (loaded: AppModelVariant.qwen4, recorded: AppModelVariant.qwen36),
+        (loaded: AppModelVariant.qwen36, recorded: AppModelVariant.qwen4),
+        (loaded: AppModelVariant.qwen4, recorded: AppModelVariant.int4),
+        (loaded: AppModelVariant.int4, recorded: AppModelVariant.qwen4),
     ])
     func aChatRecordedWithTheOtherFamilyOpensButDoesNotContinue(
         _ pair: (loaded: AppModelVariant, recorded: AppModelVariant)
