@@ -2452,11 +2452,17 @@ l'app filtra le varianti e usa l'ammissione (`grep -rn "qwen36\|availability" So
 **Puoi modificare.** `Sources/TurboFieldfareApp/`,
 `Sources/TurboFieldfareDecodeService/`, `Sources/TurboFieldfareDecodeProtocol/`;
 test in `Tests/TurboFieldfareApp/`, `Tests/TurboFieldfareDecodeService/`.
+Solo per togliere `appPickerVariants` (passo 1), e per nient'altro:
+`Sources/TurboFieldfareRepack/Core/Remote/SupportedModelVariant.swift` (la
+proprietà e il suo commento) e
+`Tests/TurboFieldfareRepack/Core/Remote/SupportedModelVariantTests.swift` (la
+riga di `familiesSplitTheCatalogAndOnlyGemmaIsAppSelectable` che la nomina).
 
 **Passi.**
 
 1. Togli il filtro di S4: i selettori tornano a `allCases` e mostrano Qwen4
-   (togli `appPickerVariants` e aggiorna i suoi test); descrittore di
+   (togli `appPickerVariants` da `SupportedModelVariant.swift` e aggiorna i
+   suoi test nei due file che la nominano); descrittore di
    installazione e cartella `qwen4.gturbo`; download con l'installer esistente
    (dimensioni di S8). Sostituisci i valori provvisori di S4: in
    `AppModelVariant.swift` `modelFootprint` di `qwen4` passa al footprint
