@@ -230,12 +230,13 @@ per-variant figures, the runtime's non-KV footprint with 16 expert-cache slots
 and the headroom left to macOS and the file cache, plus each slot above 16 at
 the variant's page-rounded stride. The variant comes from the model's manifest.
 
-| Figure | Gemma 4-bit | Gemma 8-bit | Qwen3.6 4-bit |
-| --- | ---: | ---: | ---: |
-| Non-KV runtime footprint, 16 slots | 2 GiB (measured) | 3.5 GiB (measured) | 1.75 GiB (measured) |
-| Host reserve | 3 GiB | 5 GiB (estimate) | 3 GiB (estimate) |
-| Each slot above 16, every layer | 3,358,720 bytes × 30 | 6,324,224 bytes × 30 | 1,769,472 bytes × 40 |
-| Recurrent state, charged once | — | — | 64 MiB |
+| Figure | Gemma 4-bit | Gemma 8-bit | Qwen3.6 4-bit | Qwen4 4-bit |
+| --- | ---: | ---: | ---: | ---: |
+| Non-KV runtime footprint, 16 slots | 2 GiB (measured) | 3.5 GiB (measured) | 1.75 GiB (measured) | 2.5 GiB (measured) |
+| Host reserve | 3 GiB | 5 GiB (estimate) | 3 GiB (estimate) | 3 GiB (estimate) |
+| Each slot above 16, every layer | 3,358,720 bytes × 30 | 6,324,224 bytes × 30 | 1,769,472 bytes × 40 | 1,769,472 bytes × 40 |
+| Recurrent state, charged once | — | — | 64 MiB | 64 MiB |
+| Per-token state beyond the KV | — | — | — | 640 bytes of indexer block keys |
 
 The 8-bit non-KV figure comes from peak physical footprints measured on a
 32 GB M5 at 4K and 8K contexts with 16 and 32 slots: 3.07-3.09 GiB once the KV
@@ -294,6 +295,41 @@ The consequences run through the whole runtime:
 - **The expert pool is wider and thinner.** 256 routed experts per layer
   against Gemma's 128, top-8 in both, but each expert streams 1,769,472 bytes
   against 3,358,720, across 40 layer files rather than 30.
+
+## The Qwen4 stack
+
+Qwen4 35B-A3B keeps the Qwen3.6 hybrid shape — ten full-attention layers at
+indices 3, 7, …, 39 beside thirty Gated DeltaNet layers with a 64 MiB
+constant recurrent state — and adds four structures on top of it:
+
+- **Hyper-connections.** Each block writes into a bundle of four residual
+  streams (2048 dimensions each) through low-rank mixers of rank 256, instead
+  of the single residual stream Gemma and Qwen3.6 carry. The bundle and its
+  mixers run as dedicated kernels; the final GR mixer collapses it back to
+  one vector before the output head.
+- **QSA sparse attention.** The ten full-attention layers do not attend over
+  the whole context: an indexer scores compressed key blocks (compression
+  ratio 4, head dimension 128) and the attention reads only the selected 512
+  blocks of a 2048-block budget. The per-token state that follows is the FP16
+  KV term (20,480 bytes, as in Qwen3.6) plus 640 bytes of indexer block keys;
+  on the Metal heap the selection buffers add about 4,100 bytes per token, so
+  the load-time gate projects 25,220 bytes per context token and refuses a
+  context whose working set exceeds the device's recommended maximum.
+- **PLE with an n-gram table on SSD.** One layer (index 1) reads a
+  position-linked embedding from a three-gram table that stays on disk: the
+  runtime hashes the recent tokens, fetches the matching rows through a
+  bounded read path, and folds them in with a small convolution. The table is
+  part of the `.gturbo` directory, not of the resident weights.
+- **A 1,048,576-position ceiling.** The family answers one million positions
+  where Gemma and Qwen3.6 answer 262,144, so the context rungs above 262,144
+  (512K and 1M) are offered for Qwen4 alone, behind the memory admission and
+  the GPU working-set gate above.
+
+The non-KV footprint was measured the same way as the others: peak physical
+footprints at 4K, 32K and 128K on a 36 GB Mac16,9 hold a residual flat at
+2.2697–2.2699 GiB once the KV term, the block keys, the recurrent state and
+the per-token selection buffers are subtracted, and 2.5 GiB keeps a 10%
+margin over it.
 
 ## Load and ownership
 
