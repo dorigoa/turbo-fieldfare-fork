@@ -273,7 +273,7 @@ shell continuerebbe a non poterla leggere. Lo stesso per Gemma 4-bit, se
 | S1 | Nella tabella dei fatti del report ogni riga è "confermato". Poi leggi i file Python di riferimento in `scratch/qwen4-reference/` (`tokenization_qwen4.py`, `encoding_qwen4.py`; gli SHA-256 sono nel report): se ti va bene che S2 li esegua, aggiungi nel report, sotto "Decisioni dell'utente", la riga `- Approvazione U9: sì`, poi commit e push. Senza quella riga S2 si ferma |
 | S9 | I golden sono in `Tests/Qwen4Fixtures/model/` e il report dice "Correzioni al piano: no". Se dice "sì", fai aggiornare la Parte 3.5 prima di S13. Dopo S9 puoi cancellare `scratch/qwen4-mlx/` (31,3 GB) |
 | S21 | Il testo generato nel report è sensato e i confronti con i golden rispettano le tolleranze (C8) |
-| S30 | Benchmark, regressione di Gemma e Qwen3.6, prova lunga, prova dell'app con l'elenco del report; poi decidi tu il merge in `main` |
+| S30 | Regressione di Gemma e Qwen3.6 nel report; esegui tu, con i comandi del report, le passkey lunghe (passo 4: 262K, 524K, 1M) e i benchmark (passo 5), poi aggiorna o fai aggiornare `docs/BENCHMARKS.md`; prova dell'app con l'elenco del report; poi decidi tu il merge in `main` |
 
 ## 1.8 Decisioni già prese
 
@@ -2587,18 +2587,23 @@ script e log in `scratch/`.
    picco − KV − chiavi di blocco − stato lineare, come nel piano precedente;
    in `ContextAdmission` il valore misurato arrotondato per eccesso con
    margine (commento con il metodo).
-4. Contesto lungo: passkey a 262.144 (se ammesso) e al contesto più grande la
-   cui proiezione di prefill (S29) sta sotto le 3 ore, fino a 1.048.576. Se 1M
-   non si prova, nel report la proiezione e il comando esatto per l'utente.
-5. Benchmark secondo `docs/COMMUNITY_BENCHMARKS.md` per Qwen4 e Gemma 4-bit,
-   senza controlli sperimentali; per Qwen4 come per Qwen3.6 nel protocollo
-   (ragionamento disattivato dove il protocollo lo prevede); variante e
-   prefetch effettivo in ogni risultato.
+4. Contesto lungo — **lo esegue l'utente** (decisione del 2026-12-13): tu non
+   lanci nessuna passkey. Nel report, per 262.144, 524.288 e 1.048.576:
+   se l'ammissione (S23) lo consente su questo Mac, il prefill previsto da
+   S29, il comando che crea il prompt (`tools/make_passkey_prompt.py`) e il
+   comando del CLI (Appendice E), con cosa annotare.
+5. Benchmark — **li esegue l'utente** (decisione del 2026-12-13): tu non
+   lanci nessun benchmark. Nel report i comandi esatti secondo
+   `docs/COMMUNITY_BENCHMARKS.md` per Qwen4 e Gemma 4-bit, senza controlli
+   sperimentali; per Qwen4 come per Qwen3.6 nel protocollo (ragionamento
+   disattivato dove il protocollo lo prevede); variante e prefetch effettivo
+   da annotare in ogni risultato.
 6. Documentazione: README (installazione, uso, contesti, effort), AGENTS.md
    (comandi `--variant qwen4`, controllo del modello `scratch/qwen4.gturbo`,
-   download di 31,3 GB da fare solo su richiesta), BENCHMARKS, SYSTEM_DESIGN
+   download di 31,3 GB da fare solo su richiesta), SYSTEM_DESIGN
    (hyper-connection, n-gram su SSD, QSA, 1M), RUNTIME_CONTROLS,
-   OPENAI_SERVER. Controllo dei link.
+   OPENAI_SERVER. Controllo dei link. `docs/BENCHMARKS.md` non si tocca in
+   S30: si aggiorna con i benchmark dell'utente (passo 5).
 7. Report finale: risultati, deviazioni, elenco delle prove nell'app per
    l'utente (installazione; chat con effort `high` e `off`; più turni;
    continuare dopo un riavvio; contesti 512K e 1M solo con Qwen4; HUD con
@@ -2606,7 +2611,7 @@ script e log in `scratch/`.
    merge in `main` lo decide l'utente.
 
 **Fatto quando.** Tutto verde; documentazione aggiornata; report finale
-completo.
+completo, con i comandi dei passi 4 e 5 per l'utente.
 
 ---
 
