@@ -569,6 +569,14 @@ Run the public test suite serially:
 Scripts/test.sh
 ```
 
+The Qwen4 speed measurements (`Qwen4PerformanceBaselineTests`, about three
+hours with the model installed) carry no thresholds and run only on request,
+one at a time in a release build:
+
+```bash
+TURBO_FIELDFARE_QWEN4_SPEED_TESTS=1 Scripts/test.sh -c release --filter Qwen4PerformanceBaselineTests/decodeSpeed32K
+```
+
 Before starting a model run, close memory-heavy apps and check
 `memory_pressure -Q`. If it reports little free memory, postpone the run. Run
 only one TurboFieldfare app, decode service, CLI, server, test, or other

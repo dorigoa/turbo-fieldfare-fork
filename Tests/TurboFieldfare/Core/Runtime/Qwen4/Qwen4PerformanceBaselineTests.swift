@@ -11,15 +11,24 @@ import Testing
 ///
 /// The tests print their numbers (the report is the table); they carry no
 /// thresholds. Each test is meant to run on its own through
-/// `Scripts/test.sh -c release --filter <name>` (the card measures before
-/// and after every change), in a release build: the S21/S22 numbers were
-/// debug-build figures and S29 measures the runtime, not the test build.
+/// `TURBO_FIELDFARE_QWEN4_SPEED_TESTS=1 Scripts/test.sh -c release --filter <name>`
+/// (the card measures before and after every change), in a release build:
+/// the S21/S22 numbers were debug-build figures and S29 measures the
+/// runtime, not the test build.
+///
+/// Opt-in: the suite runs only when `TURBO_FIELDFARE_QWEN4_SPEED_TESTS` is
+/// `1`. With the model installed it takes about three hours in a debug
+/// build, and no test here checks correctness, so the full suite skips it.
 ///
 /// The long prompts are the S23 passkey generator's files under
 /// `scratch/S29/` (seed 23, ~10% margin), trimmed to the exact target
 /// token count after `encodeData`; the prompts do not need to answer
 /// anything, they only have to be realistic-length text.
-@Suite("Qwen4PerformanceBaseline", .enabled(if: Qwen4TestResources.hasModel))
+@Suite("Qwen4PerformanceBaseline",
+       .enabled(if: Qwen4TestResources.hasModel),
+       .enabled(if: ProcessInfo.processInfo.environment[
+                    "TURBO_FIELDFARE_QWEN4_SPEED_TESTS"] == "1",
+                "Speed measurements: set TURBO_FIELDFARE_QWEN4_SPEED_TESTS=1"))
 struct Qwen4PerformanceBaselineTests {
 
     private struct Environment {
