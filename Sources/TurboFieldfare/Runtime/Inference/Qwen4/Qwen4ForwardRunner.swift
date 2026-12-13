@@ -415,6 +415,47 @@ final class Qwen4ForwardRunner: LogitProducer,
     /// Production leaves it nil.
     internal var debugDenseFlags: MTLBuffer?
 
+    /// S29 step 1: the opt-in phase profiler (nil = off, the production
+    /// default). A test attaches one, runs `produce`/`prefillChunked`, then
+    /// calls its `finish()` for the per-phase GPU and I/O totals. While it
+    /// is attached the runner commits extra command buffers at the phase
+    /// boundaries; the queue order, and the results, are unchanged.
+    internal var phaseProfiler: Qwen4PhaseProfiler?
+
+    /// S29: when profiling, commits the filled buffer tagged with `phase`
+    /// and swaps in a fresh one; a no-op while the profiler is off. The
+    /// extra commit does not change the queue order or the results.
+    private func rotateProfiled(_ commandBuffer: inout MTLCommandBuffer,
+                                _ phase: Qwen4PhaseProfiler.Phase) throws {
+        guard let profiler = phaseProfiler else { return }
+        commandBuffer.commit()
+        profiler.recordGPU(commandBuffer, phase)
+        commandBuffer = try makeCommandBuffer()
+    }
+
+    /// S29: tags the buffer the caller is about to commit with `gemv`
+    /// while profiling; a no-op while the profiler is off.
+    private func tagProfiled(_ commandBuffer: MTLCommandBuffer,
+                             _ phase: Qwen4PhaseProfiler.Phase) {
+        phaseProfiler?.recordGPU(commandBuffer, phase)
+    }
+
+    /// S29: runs `body` timing the phase while profiling, otherwise runs
+    /// it directly.
+    private func profiledWall<T>(_ phase: Qwen4PhaseProfiler.Phase,
+                                 _ body: () throws -> T) rethrows -> T {
+        guard let profiler = phaseProfiler else { return try body() }
+        return try profiler.measureWall(phase, body)
+    }
+
+    /// S29: the async counterpart of `profiledWall(_:_)`; a distinct name
+    /// keeps the sync and async helpers unambiguous at the call sites.
+    private func profiledWallAsync<T>(_ phase: Qwen4PhaseProfiler.Phase,
+                                      _ body: () async throws -> T) async rethrows -> T {
+        guard let profiler = phaseProfiler else { return try await body() }
+        return try await profiler.measureWallAsync(phase, body)
+    }
+
     /// Captured QSA samples keyed by (layer, position); cleared by `reset()`.
     internal private(set) var tappedQsaSamples: [Qwen4QsaSampleKey: Qwen4QsaSample] = [:]
 
@@ -926,7 +967,7 @@ final class Qwen4ForwardRunner: LogitProducer,
                 try runPLE(commandBuffer: commandBuffer, token: token, layer: layer)
             }
             if cfg.fullAttentionLayerMask[layer] != 0 {
-                try runAttentionLayer(commandBuffer: commandBuffer,
+                try runAttentionLayer(commandBuffer: &commandBuffer,
                                       layer: layer, position: position)
             } else {
                 try runLinearLayerMixer(commandBuffer: commandBuffer, layer: layer)
@@ -991,6 +1032,7 @@ final class Qwen4ForwardRunner: LogitProducer,
             x: mixerBuffer, y: logits,
             m: UInt32(vocabSize), n: UInt32(hiddenSize))
 
+        tagProfiled(commandBuffer, .gemv)
         commandBuffer.commit()
         await commandBuffer.completed()
         finishHiddenTapRow()
@@ -1039,8 +1081,12 @@ final class Qwen4ForwardRunner: LogitProducer,
         if layer == debugInternalsLayer {
             tappedNgramRows = rows
         }
-        try ngramStore.fetch(rows: [rows.map { UInt64(truncatingIfNeeded: $0) }],
-                             into: pleNgramBuffer)
+        // S29: the fetch is the synchronous SSD read the card times.
+        try profiledWall(.ngram) {
+            try ngramStore.fetch(
+                rows: [rows.map { UInt64(truncatingIfNeeded: $0) }],
+                into: pleNgramBuffer)
+        }
 
         try encodePLERow(commandBuffer: commandBuffer, layer: layer,
                          hOffset: 0, ngramOffset: 0)
@@ -1168,7 +1214,11 @@ final class Qwen4ForwardRunner: LogitProducer,
                 .map { UInt64(truncatingIfNeeded: $0) })
             cache.advanceNgramHistory(with: token)
         }
-        try ngramStore.fetch(rows: pleRows, into: pleNgramBuffer)
+        // S29: the fetch is the synchronous SSD read the card times (one
+        // call for the whole chunk).
+        try profiledWall(.ngram) {
+            try ngramStore.fetch(rows: pleRows, into: pleNgramBuffer)
+        }
         let epsilon = Float(qwen4.rmsNormEps)
         // GEMV offsets are in BYTES (map S22 step-2 stride lesson).
         let pleRowBytes = hiddenSize * MemoryLayout<Float16>.size
@@ -1477,7 +1527,7 @@ final class Qwen4ForwardRunner: LogitProducer,
     /// the output gate and o_proj produce `y`, and the inject adds
     /// `inj ⊙ y` to `H` in place. The MLP GR and MoE are separate
     /// (step 4). `layer` must satisfy `fullAttentionLayerMask[layer] != 0`.
-    private func runAttentionLayer(commandBuffer: MTLCommandBuffer,
+    private func runAttentionLayer(commandBuffer: inout MTLCommandBuffer,
                                    layer: Int, position: Int,
                                    hOffset: Int = 0,
                                    positionsOffset: Int = 0) throws {
@@ -1600,6 +1650,8 @@ final class Qwen4ForwardRunner: LogitProducer,
         // in the cache), the slice selection and the global merge. The dense
         // rule (`nc ≤ 512` → `S = {0..p}`) comes from the position inside
         // the kernels: no CPU branch.
+        // S29: close the GR + projections + RoPE + KV-write buffer here.
+        try rotateProfiled(&commandBuffer, .gemv)
         let indexProj = try model.qwen4IndexerIndexQKProj(layer: layer)
         gemv4.encode(
             commandBuffer: commandBuffer,
@@ -1660,6 +1712,9 @@ final class Qwen4ForwardRunner: LogitProducer,
             blit.endEncoding()
         }
 
+        // S29: close the indexer buffer (u projection, prepare, select,
+        // merge, and the debug blits that must stay behind it).
+        try rotateProfiled(&commandBuffer, .indexer)
         // Attention over the selected positions (dense causal under the
         // budget, the 512 chosen blocks above it): the rotated q reads the
         // KV cache at absolute positions, the output lands pre-gate in
@@ -1672,6 +1727,8 @@ final class Qwen4ForwardRunner: LogitProducer,
             positions: positionsBuffer, positionsOffset: positionsOffset,
             dense: idxDenseBuffer,
             blockIds: idxBlockIdsBuffer, queryTokens: 1)
+        // S29: close the sparse-attention buffer.
+        try rotateProfiled(&commandBuffer, .attention)
 
         // Output gate `attn · sigmoid(gate)` (3.5) and the o projection.
         qwenAttn.encodeGate(
@@ -1794,6 +1851,8 @@ final class Qwen4ForwardRunner: LogitProducer,
         // The routed experts are read from the layer file (C5), so the ids
         // must be on the CPU first: commit, read them back, stream the
         // blobs, and continue on a fresh command buffer.
+        // S29: the buffer up to the router is the GR + router `gemv` phase.
+        tagProfiled(commandBuffer, .gemv)
         commandBuffer.commit()
         await commandBuffer.completed()
         let idsRaw = UnsafeMutableRawBufferPointer(
@@ -1803,8 +1862,9 @@ final class Qwen4ForwardRunner: LogitProducer,
             Int(idsRaw.load(fromByteOffset: $0 * MemoryLayout<UInt32>.size,
                             as: UInt32.self))
         }
-        let blobs = try await model.fetchRoutedExperts(layer: layer,
-                                                       experts: experts)
+        let blobs = try await profiledWallAsync(.expert) {
+            try await model.fetchRoutedExperts(layer: layer, experts: experts)
+        }
         guard let routedArgBuffer = moe.makeBlobsArgumentBuffer(
             blobs: blobs.map(\.buffer), slots: slots)
         else {
@@ -2059,7 +2119,7 @@ final class Qwen4ForwardRunner: LogitProducer,
                 // Step 4: the `T`-query attention and QSA path over the
                 // chunk's rows.
                 try runAttentionLayerPrefill(
-                    commandBuffer: commandBuffer, layer: layer,
+                    commandBuffer: &commandBuffer, layer: layer,
                     rows: rows, startPosition: span.startPosition)
             } else {
                 try runLinearLayerMixerPrefill(commandBuffer: commandBuffer,
@@ -2133,6 +2193,7 @@ final class Qwen4ForwardRunner: LogitProducer,
                 m: UInt32(vocabSize), n: UInt32(hiddenSize))
         }
 
+        tagProfiled(commandBuffer, .gemv)
         commandBuffer.commit()
         await commandBuffer.completed()
         cache.advance(by: rows)
@@ -2203,7 +2264,7 @@ final class Qwen4ForwardRunner: LogitProducer,
     /// writes the completed block keys at their absolute indices, so the
     /// selection of every query sees exactly the state the decode at that
     /// position would see.
-    private func runAttentionLayerPrefill(commandBuffer: MTLCommandBuffer,
+    private func runAttentionLayerPrefill(commandBuffer: inout MTLCommandBuffer,
                                           layer: Int, rows: Int,
                                           startPosition: Int) throws {
         precondition(cfg.fullAttentionLayerMask[layer] != 0,
@@ -2315,6 +2376,8 @@ final class Qwen4ForwardRunner: LogitProducer,
         // queue and the block keys live in the cache), the slice
         // selection and the global merge, exactly as the decode with
         // `queries: rows` instead of 1.
+        // S29: close the GR + projections + RoPE + KV-write buffer here.
+        try rotateProfiled(&commandBuffer, .gemv)
         let indexProj = try model.qwen4IndexerIndexQKProj(layer: layer)
         let uRowBytes = (qwen4.indexerHeads + 1) * qwen4.indexerHeadDim
             * MemoryLayout<Float16>.size
@@ -2370,6 +2433,9 @@ final class Qwen4ForwardRunner: LogitProducer,
             }
         }
 
+        // S29: close the indexer buffer (u projection, prepare, select,
+        // merge, and the debug blits that must stay behind it).
+        try rotateProfiled(&commandBuffer, .indexer)
         // Sparse attention over the selected positions (dense causal under
         // the budget, the 512 chosen blocks above it): the rotated q reads
         // the KV cache at absolute positions, the output lands pre-gate in
@@ -2405,6 +2471,8 @@ final class Qwen4ForwardRunner: LogitProducer,
                     * MemoryLayout<Int32>.size,
                 queryTokens: 1)
         }
+        // S29: close the sparse-attention buffer.
+        try rotateProfiled(&commandBuffer, .attention)
 
         // Output gate `attn · sigmoid(gate)` (3.5) and the o projection,
         // one GEMV per row.
@@ -2681,6 +2749,8 @@ final class Qwen4ForwardRunner: LogitProducer,
         // The routed experts are read from the layer file (C5), so the ids
         // must be on the CPU first: commit, read the rows' ids back, stream
         // the blobs, and continue on a fresh command buffer.
+        // S29: the buffer up to the router is the GR + router `gemv` phase.
+        tagProfiled(commandBuffer, .gemv)
         commandBuffer.commit()
         await commandBuffer.completed()
         let idsRaw = UnsafeMutableRawBufferPointer(
@@ -2720,7 +2790,11 @@ final class Qwen4ForwardRunner: LogitProducer,
                 layer: layer, experts: group, avoidingSlots: avoiding)
             else { return nil }
             return Task {
-                let views = try await model.fetchRoutedExperts(plan: plan)
+                // S29: the wall time of the read; it overlaps GPU work by
+                // design, so it is a span, not an exclusive cost.
+                let views = try await profiledWallAsync(.expert) {
+                    try await model.fetchRoutedExperts(plan: plan)
+                }
                 return (views, Set(plan.assignedSlots))
             }
         }
@@ -2745,8 +2819,10 @@ final class Qwen4ForwardRunner: LogitProducer,
                     await previous.completed()
                     inFlightGroupBuffer = nil
                 }
-                blobs = try await model.fetchRoutedExperts(layer: layer,
-                                                           experts: group)
+                blobs = try await profiledWallAsync(.expert) {
+                    try await model.fetchRoutedExperts(layer: layer,
+                                                       experts: group)
+                }
                 usedSlots = Set(0..<cacheSlotCount)
             }
 
@@ -2800,6 +2876,8 @@ final class Qwen4ForwardRunner: LogitProducer,
                         hidden: hidden, inter: inter, slots: 1)
                 }
             }
+            // S29: the group's compute buffer is `gemv`-phase GPU work.
+            tagProfiled(commandBuffer, .gemv)
             commandBuffer.commit()
             // The GPU now reads `usedSlots`: plan and fetch the next group
             // around them while it runs.
