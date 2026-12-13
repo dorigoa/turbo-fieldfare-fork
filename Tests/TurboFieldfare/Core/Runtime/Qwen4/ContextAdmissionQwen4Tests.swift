@@ -4,19 +4,23 @@ import Foundation
 
 /// S23: admission for Qwen4, the family whose per-token state does not stop
 /// at the KV cache — the FP16 indexer block keys add 640 B per token on top
-/// of the 20,480 B KV term (3.4). The non-KV, reserve and stride figures are
-/// the plan's provisional ones; S30 replaces the non-KV with a measurement.
-/// Gemma's and Qwen3.6's arithmetic is pinned by `ContextAdmissionTests` and
-/// `ContextAdmissionQwenTests` and must not move.
+/// of the 20,480 B KV term (3.4). S30 replaced the provisional 2 GiB non-KV
+/// estimate with the measured 2.5 GiB (the flat residual of `/usr/bin/time
+/// -l` peaks at 4K, 32K and 128K, net of KV, block keys, linear state and
+/// the per-token candidate buffers); the reserve and stride figures stay
+/// provisional. Gemma's and Qwen3.6's arithmetic is pinned by
+/// `ContextAdmissionTests` and `ContextAdmissionQwenTests` and must not
+/// move.
 @Suite struct ContextAdmissionQwen4Tests {
 
     private let config = ArchConfig.qwen4_35B_A3B
     private let footprint = ModelFootprint.qwen4Provisional
 
-    /// The provisional figures the S23 card fixes, so a later edit moves them
-    /// through a test failure and not through a menu caption.
+    /// The figures the cards fix, so a later edit moves them through a test
+    /// failure and not through a menu caption. The non-KV is S30's measured
+    /// 2.5 GiB (10% over the 2.27 GiB flat residual).
     @Test func theProvisionalFootprintCarriesThePinnedFigures() {
-        #expect(footprint.nonKVRuntimeBytes == 2 << 30)          // 2 GiB, provisional
+        #expect(footprint.nonKVRuntimeBytes == 5 << 29)          // 2.5 GiB, measured by S30
         #expect(footprint.expertStrideBytes == 1_769_472)        // the Qwen expert, 3.4
         #expect(footprint.hostReserveBytes == 3 << 30)           // 3 GiB
         #expect(footprint.linearStateBytes == 64 << 20)          // 64 MiB, constant
@@ -49,15 +53,17 @@ import Foundation
         }
     }
 
-    /// The 3.4 table: KV plus block keys at 21,120 B per token, the constant
-    /// state and runtime at 2 GiB + 64 MiB, and the 3 GiB reserve, for the
-    /// five contexts the plan lists.
-    @Test(arguments: [(32_768, 5.7), (131_072, 7.6), (262_144, 10.2),
-                      (524_288, 15.4), (1_048_576, 25.7)])
+    /// The 3.4 table with S30's measured non-KV figure: KV plus block keys
+    /// at 21,120 B per token, the constant state and runtime at 2.5 GiB +
+    /// 64 MiB, and the 3 GiB reserve, for the five contexts the plan lists.
+    /// The plan's table carries the old 2 GiB estimate, so every row sits
+    /// 0.5 GiB above it.
+    @Test(arguments: [(32_768, 6.21), (131_072, 8.14), (262_144, 10.72),
+                      (524_288, 15.88), (1_048_576, 26.19)])
     func thePlanTableHoldsForEveryContext(context: Int, gib: Double) {
         let minimum = ContextAdmission.minimumHostMemoryBytes(config: config, maxContext: context,
                                                               footprint: footprint)
-        #expect(minimum == UInt64(context) * 21_120 + (2 << 30) + (64 << 20) + (3 << 30),
+        #expect(minimum == UInt64(context) * 21_120 + (5 << 29) + (64 << 20) + (3 << 30),
                 "context \(context)")
         let gigabytes = Double(minimum) / 1_073_741_824
         #expect(abs(gigabytes - gib) < 0.05, "context \(context): \(gigabytes) GiB")

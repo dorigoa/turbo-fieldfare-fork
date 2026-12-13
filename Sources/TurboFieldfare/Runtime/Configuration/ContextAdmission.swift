@@ -109,26 +109,41 @@ public enum ContextAdmission {
         /// The name the Qwen figures had before S27 measured them.
         public static let qwen36Provisional = qwen36Measured
 
-        /// Qwen4, provisional (S23). The Qwen3.6 figures carry over where the
-        /// architecture does: the same 1,769,472-byte routed expert (3.4), the
-        /// same constant DeltaNet and conv state at 64 MiB, the same 3 GiB
-        /// reserve for the ~566 MB per token cold expert read. The non-KV
-        /// figure is the plan's 2 GiB estimate, not a measurement: S30 replaces
-        /// it with the peak `/usr/bin/time -l` shows. What Qwen4 adds over
+        /// Qwen4's footprint, measured by S30. The Qwen3.6 figures carry over
+        /// where the architecture does: the same 1,769,472-byte routed expert
+        /// (3.4), the same constant DeltaNet and conv state at 64 MiB, the
+        /// same 3 GiB reserve for the ~566 MB per token cold expert read.
+        ///
+        /// `nonKVRuntimeBytes` follows the S27 method: the peak
+        /// `phys_footprint` (`/usr/bin/time -l` on the release CLI, one
+        /// process per context, the community 3,015-token prompt, 256 tokens
+        /// generated, 16 cache slots, reasoning off) less the KV term, the
+        /// indexer block keys and the linear state. On a 36 GB Mac16,9 the
+        /// residual held at 2.285, 2.395 and 2.770 GiB at 4K, 32K and 128K;
+        /// the growth is exactly the chunk-rounded indexer candidate buffers
+        /// `Qwen4GPUAdmission` charges per token (4,100 B), so net of them
+        /// the residual is flat at 2.2697–2.2699 GiB across a 32-fold
+        /// context range. 2.5 GiB keeps a 10% margin over that flat figure,
+        /// in line with the other packs. The host projection does not charge
+        /// the candidate term; the Metal-heap gate (`Qwen4GPUAdmission`)
+        /// does, against the device working-set limit. What Qwen4 adds over
         /// Qwen3.6 is the FP16 indexer block keys, 640 B per token on top of
         /// the 20,480 B KV term (3.4).
-        public static let qwen4Provisional = ModelFootprint(
-            nonKVRuntimeBytes: 2 << 30,
+        public static let qwen4Measured = ModelFootprint(
+            nonKVRuntimeBytes: 5 << 29,
             expertStrideBytes: 1_769_472,
             hostReserveBytes: 3 << 30,
             linearStateBytes: 64 << 20,
             indexerBlockKeyBytesPerToken: 640)
 
+        /// The name the Qwen4 figures had before S30 measured them.
+        public static let qwen4Provisional = qwen4Measured
+
         public static func forProfile(_ profile: QuantProfile) -> ModelFootprint {
             switch profile {
             case .affine4: affine4Measured
             case .affine8: affine8Measured
-            case .qwen4Affine4: qwen4Provisional
+            case .qwen4Affine4: qwen4Measured
             }
         }
 
@@ -216,7 +231,7 @@ public enum ContextAdmission {
         case .qwen35Moe:
             return .qwen36Measured
         case .qwen4Moe:
-            return .qwen4Provisional
+            return .qwen4Measured
         }
     }
 
