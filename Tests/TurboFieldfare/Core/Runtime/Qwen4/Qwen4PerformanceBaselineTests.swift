@@ -77,14 +77,16 @@ struct Qwen4PerformanceBaselineTests {
             options: .storageModeShared))
     }
 
-    /// One measured `prefillChunked` from `reset()`, chunks of 2048 (the
-    /// runner's current default). Returns the wall seconds and the result.
+    /// One measured `prefillChunked` from `reset()`, chunks of
+    /// `maxPrefillChunkTokens` (the runner's current default). Returns the
+    /// wall seconds and the result.
     @discardableResult
     private func prefill(env: Environment, ids: [Int32],
                          label: String) async throws -> (Double, PrefillResult) {
         let logits = try logitsBuffer(env)
         env.runner.reset()
-        let config = PrefillRuntimeConfig.defaultChunked.replacingChunkTokens(2048)
+        let config = PrefillRuntimeConfig.defaultChunked
+            .replacingChunkTokens(Qwen4ForwardRunner.maxPrefillChunkTokens)
         let started = ContinuousClock().now
         let result = try await env.runner.prefillChunked(
             tokens: ids[...], startPosition: 0, outputMode: .logits,
@@ -149,7 +151,8 @@ struct Qwen4PerformanceBaselineTests {
         let logits = try logitsBuffer(env)
         env.runner.reset()
         if profiled { env.runner.phaseProfiler = Qwen4PhaseProfiler() }
-        let config = PrefillRuntimeConfig.defaultChunked.replacingChunkTokens(2048)
+        let config = PrefillRuntimeConfig.defaultChunked
+            .replacingChunkTokens(Qwen4ForwardRunner.maxPrefillChunkTokens)
         let started = ContinuousClock().now
         let result = try await env.runner.prefillChunked(
             tokens: ids[...], startPosition: 0, outputMode: .logits,
@@ -245,7 +248,8 @@ struct Qwen4PerformanceBaselineTests {
         env.runner.reset()
         _ = try await env.runner.prefillChunked(
             tokens: ids[...], startPosition: 0, outputMode: .logits,
-            config: PrefillRuntimeConfig.defaultChunked.replacingChunkTokens(2048),
+            config: PrefillRuntimeConfig.defaultChunked
+                .replacingChunkTokens(Qwen4ForwardRunner.maxPrefillChunkTokens),
             into: logits, onProgress: { _ in })
         let (plainPerToken, plainIDs) = try await decodeFrom(
             env: env, logits: logits, count: 64, label: "short")
