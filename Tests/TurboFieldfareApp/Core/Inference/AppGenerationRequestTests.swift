@@ -253,4 +253,86 @@ import TurboFieldfare
                 imageAttachments: [malformed]).validate()
         }
     }
+
+    /// D13: the app reads the ceiling from the installed manifest, so a Qwen4
+    /// pack admits the rungs above the 262,144 every other family was held to,
+    /// and a context past its 1,048,576 is refused naming that ceiling.
+    @Test func qwen4PackAdmitsTheContextsAboveTheGemmaCeiling() throws {
+        let directory = try writeQwen4Manifest()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for context in [262_145, 524_288, 1_048_576] {
+            try AppGenerationRequest(
+                modelDirectory: directory, prompt: "hello",
+                maxContextTokens: context).validate()
+        }
+        do {
+            try AppGenerationRequest(
+                modelDirectory: directory, prompt: "hello",
+                maxContextTokens: 1_048_577).validate()
+            Issue.record("a context above the Qwen4 ceiling was accepted")
+        } catch let error as AppInferenceError {
+            let message = "\(error)"
+            #expect(message.contains("1048577"))
+            #expect(message.contains("1048576"))
+        }
+    }
+
+    /// Just the manifest, with the pinned Qwen4 constants (D1, D2, C4): the
+    /// family and its 1,048,576 ceiling are read from it alone.
+    private func writeQwen4Manifest() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gturbo-qwen4-app-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: dir.appendingPathComponent("packed_experts"), withIntermediateDirectories: true)
+        func slot(_ bits: Int) -> [String: Any] {
+            ["weightBits": bits, "scheme": "affine", "scaleType": "BF16",
+             "biasType": "BF16", "groupSize": 64]
+        }
+        let zeroSHA = String(repeating: "0", count: 64)
+        let manifest: [String: Any] = [
+            "magic": "GTURBO", "versionMajor": 1, "versionMinor": 0,
+            "flags": ["streamingPresent": true],
+            "modelID": "mlx-community/Qwen4-35B-A3B-4bit-text",
+            "modelFamily": "qwen4_moe",
+            "qwen4": [
+                "linearNumKeyHeads": 16, "linearNumValueHeads": 32,
+                "linearKeyHeadDim": 128, "linearValueHeadDim": 128,
+                "linearConvKernel": 4, "rmsNormEps": 1e-6,
+                "normWeightsShifted": true, "deltaNetGate": "sigmoid",
+                "routerDType": "bf16", "hcCount": 4, "hcLowRank": 256,
+                "indexerHeads": 4, "indexerHeadDim": 128, "indexerBudget": 2048,
+                "indexerCompressRatio": 4, "pleLayer": 1, "ngramSize": 3,
+                "ngramHeads": 16, "pleConvKernel": 4, "pleConvDilation": 3,
+                "maxPositionEmbeddings": 1_048_576,
+            ],
+            "arch": [
+                "hiddenSize": 2048, "ffnIntermediate": 512, "moeIntermediateSize": 512,
+                "numHeads": 16, "numKVHeads": 2, "numFullKVHeads": 2,
+                "headDim": 256, "fullHeadDim": 256, "vocabSize": 248_320,
+                "slidingWindow": 0, "finalLogitSoftcap": 0,
+                "ropeTheta": 10_000_000, "fullRopeTheta": 10_000_000,
+                "partialRotaryFactor": 0.25, "numLayers": 40,
+                "numExperts": 256, "topKExperts": 8,
+                "tieWordEmbeddings": false, "attentionKEqV": false,
+                "hiddenActivation": "silu",
+                "fullAttentionLayerMask": (0..<40).map { $0 % 4 == 3 ? 1 : 0 },
+            ],
+            "quant": [
+                "embedding": slot(4), "attention": slot(4), "router": slot(4),
+                "sharedExpert": slot(4), "routedExpert": slot(4),
+            ],
+            "files": [
+                "model_weights.bin": ["size": 0, "sha256": zeroSHA],
+                "packed_experts/layout.json": ["size": 0, "sha256": zeroSHA],
+            ],
+            "expertsPerLayer": 256,
+            "numLayers": 40,
+            "expertStride": 16_384,
+        ]
+        let data = try JSONSerialization.data(
+            withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: dir.appendingPathComponent("manifest.json"))
+        return dir
+    }
 }

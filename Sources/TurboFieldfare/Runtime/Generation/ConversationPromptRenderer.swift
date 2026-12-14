@@ -39,8 +39,21 @@ public protocol ConversationAssistantDecoder: AnyObject {
     var onReasoning: (@Sendable (String) -> Void)? { get set }
     /// Feed one streamed fragment; returns the visible events it completed.
     func consume(_ fragment: String) throws -> [StructuredAssistantEvent]
+    /// The token-ID-driven feed for families whose control tokens never
+    /// surface as text (Qwen4, S28 step 2): the ID carries the boundary the
+    /// fragment alone cannot. The default routes the delta as the fragment,
+    /// so a string family's path is unchanged.
+    func consume(tokenID: Int32, delta: String) throws -> [StructuredAssistantEvent]
     /// Flush at the stop boundary; throws on a block that never closed.
     func finish() throws -> [StructuredAssistantEvent]
+}
+
+public extension ConversationAssistantDecoder {
+    /// String families ignore the ID: the fragment is their whole signal
+    /// (Qwen3.6's decoder keeps its pre-S28 behaviour through this default).
+    func consume(tokenID: Int32, delta: String) throws -> [StructuredAssistantEvent] {
+        try consume(delta)
+    }
 }
 
 extension QwenAssistantDecoder: ConversationAssistantDecoder {}
@@ -90,15 +103,29 @@ public final class ConversationThinkingStream: @unchecked Sendable {
     /// poisoned afterwards, so callers must stop the turn.
     public func consume(_ fragment: String) throws -> String {
         guard let decoder else { return fragment }
+        return try route(try decoder.consume(fragment))
+    }
+
+    /// The token-ID-driven entry (Qwen4, S28 step 2): a family whose control
+    /// tokens never surface as text routes its boundaries by the progress
+    /// event's ID; the string decoders ignore the ID through the protocol's
+    /// default, so every existing path behaves exactly as before.
+    public func consume(tokenID: Int32, delta: String) throws -> String {
+        guard let decoder else { return delta }
+        return try route(try decoder.consume(tokenID: tokenID, delta: delta))
+    }
+
+    /// One decoder call's events: the content text made visible, with a
+    /// tool-call block a closed failure (no conversation path grants tools
+    /// to this decoder, so a completed block means the model emitted a call
+    /// nobody asked for — fail closed like the CLI, S22).
+    private func route(_ events: [StructuredAssistantEvent]) throws -> String {
         var visible = ""
-        for event in try decoder.consume(fragment) {
+        for event in events {
             switch event {
             case .content(let text):
                 visible += text
             case .toolCall:
-                // No conversation path grants tools to this decoder, so a
-                // completed block means the model emitted a tool call nobody
-                // asked for: fail closed like the CLI (S22).
                 throw QwenToolCallParserError.malformed
             }
         }

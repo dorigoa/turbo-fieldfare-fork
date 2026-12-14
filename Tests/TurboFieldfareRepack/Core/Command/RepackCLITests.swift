@@ -37,11 +37,24 @@ struct RepackCLITests {
         #expect(!FileManager.default.fileExists(atPath: output))
     }
 
+    /// S6 lifted the S4 refusal: `--variant qwen4` now runs the real repack
+    /// path. Pinning the CLI here without touching the network: a resume
+    /// without saved state fails before any request, like the Qwen3.6 probe.
+    @Test func qwen4ResumeWithoutStateFailsBeforeNetwork() throws {
+        let output = temporaryOutput("qwen4-missing-resume")
+        defer { clean(output) }
+        let result = try run(["--output", output, "--resume", "--variant", "qwen4"])
+
+        #expect(result.status == 1)
+        #expect(result.stderr.contains("no resumable install state exists"))
+        #expect(!FileManager.default.fileExists(atPath: output))
+    }
+
     /// The help lists the new pin and still marks only 4-bit as the default.
     @Test func helpListsQwen36AndKeepsFourBitAsTheDefault() throws {
         let result = try run(["--help"])
         #expect(result.status == 0)
-        #expect(result.stdout.contains("--variant int4|int8|qwen36"))
+        #expect(result.stdout.contains("--variant int4|int8|qwen36|qwen4"))
         let lines = result.stdout.split(separator: "\n")
         let int4Line = try #require(lines.first { $0.hasPrefix("  int4 ") })
         #expect(int4Line.contains(", default)"))

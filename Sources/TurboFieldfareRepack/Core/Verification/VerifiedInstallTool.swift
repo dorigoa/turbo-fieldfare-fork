@@ -23,6 +23,9 @@ public enum VerifiedInstallTool {
     // Sized for the Qwen layout (40 layers x 256 experts, 22,493,846 bytes in
     // the S6 dry run); the original 16 MiB fit Gemma only. Keep >= 32 MiB.
     public static let layoutMaxBytes: UInt64 = 32 * 1024 * 1024
+    // `ngram/layout.json` (S7) is sixteen head entries plus five constants:
+    // well under a kilobyte for the pinned checkpoint.
+    public static let ngramLayoutMaxBytes: UInt64 = 1024 * 1024
 
     public static func run(options: VerifyInstallOptions) throws -> VerifyInstallResult {
         let root = URL(fileURLWithPath: options.inputGTurbo).standardizedFileURL
@@ -58,6 +61,13 @@ public enum VerifiedInstallTool {
         }
         guard layoutSha.lowercased() == layoutManifestEntry.sha256.lowercased() else {
             throw RepackError.configurationInvalid(detail: "\(layoutRelativePath) SHA mismatch")
+        }
+
+        // Qwen4 (S7, D8/C5): the n-gram layout must exist, match the pinned
+        // 3.5 constants, and agree with the manifest sizes of every head
+        // file. The loop below still hashes each head file itself.
+        if manifest.modelFamily == GTurboModelFamily.qwen4Moe.rawValue {
+            try validateQwen4NgramTables(access: access, manifest: manifest)
         }
 
         var files: [RepackAudit.OutputFile] = []
@@ -129,6 +139,51 @@ public enum VerifiedInstallTool {
                 detail: "verified byte count exceeds UInt64")
         }
         return result
+    }
+
+    private static func validateQwen4NgramTables(access: GTurboDirectoryAccess,
+                                                 manifest: GTurboManifestV1) throws {
+        let relativePath = "ngram/layout.json"
+        guard let entry = manifest.files[relativePath] else {
+            throw RepackError.configurationInvalid(
+                detail: "manifest missing \(relativePath)")
+        }
+        let fd = try access.openFile(relativePath)
+        defer { close(fd) }
+        _ = fcntl(fd, F_NOCACHE, 1)
+        let data = try access.readMetadata(
+            fileDescriptor: fd, relativePath: relativePath,
+            maxBytes: ngramLayoutMaxBytes)
+        guard UInt64(data.count) == entry.size else {
+            throw RepackError.configurationInvalid(
+                detail: "\(relativePath) size \(data.count) != manifest \(entry.size)")
+        }
+        let layout: Qwen4NgramLayoutV1
+        do {
+            layout = try Qwen4NgramLayoutV1.decode(data)
+        } catch {
+            throw RepackError.configurationInvalid(
+                detail: "\(relativePath) invalid: \(error)")
+        }
+        do {
+            try layout.validate()
+        } catch {
+            throw RepackError.configurationInvalid(
+                detail: "\(relativePath): \(error)")
+        }
+        for head in layout.heads {
+            let headPath = "ngram/\(head.file)"
+            guard let headEntry = manifest.files[headPath] else {
+                throw RepackError.configurationInvalid(
+                    detail: "manifest missing \(headPath)")
+            }
+            let expectedSize = head.rows * UInt64(Qwen4NgramConstants.recordBytes)
+            guard headEntry.size == expectedSize else {
+                throw RepackError.configurationInvalid(
+                    detail: "\(headPath) manifest size \(headEntry.size) != \(expectedSize) "
+                        + "(\(head.rows) rows × \(Qwen4NgramConstants.recordBytes) B)")
+            }
+        }
     }
 
     private static func loadManifest(data: Data) throws -> GTurboManifestV1 {

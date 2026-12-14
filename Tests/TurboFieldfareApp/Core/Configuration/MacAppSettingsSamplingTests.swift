@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TurboFieldfare
 @testable import TurboFieldfareAppCore
 
 /// S24, U4: sampling defaults per family. The Qwen keys are additive and
@@ -8,7 +9,7 @@ import Testing
 /// without moving anything in the Gemma keys that predate variants.
 @Suite struct MacAppSettingsSamplingTests {
 
-    @Test func theFamiliesCarryThePlannedDefaults() {
+    @Test func theFamiliesCarryThePlannedDefaults() throws {
         let qwen = AppModelVariant.qwen36.defaultSampling
         #expect(qwen.temperature == 1.0)
         #expect(qwen.topK == 20)
@@ -19,6 +20,38 @@ import Testing
         #expect(gemma.topK == 64)
         #expect(gemma.topP == 0.95)
         #expect(AppModelVariant.int8.defaultSampling == gemma)
+
+        // S27, U4 and D14: Qwen4 carries its own per-effort defaults — the
+        // checkpoint's `generation_config.json` values with reasoning, the
+        // model card's with effort `off`. The presence_penalty 1.5 U4
+        // recommends has no runtime knob and stays unapplied.
+        let qwen4 = AppModelVariant.qwen4.defaultSampling
+        #expect(qwen4.temperature == 1.0)
+        #expect(qwen4.topK == 20)
+        #expect(qwen4.topP == 0.95)
+        #expect(qwen4.topKEnabled && qwen4.topPEnabled)
+        let off = AppModelVariant.qwen4.defaultSampling(reasoningEffort: .off)
+        #expect(off.temperature == 0.7)
+        #expect(off.topK == 20)
+        #expect(off.topP == 0.80)
+        for effort in [Qwen4ReasoningEffort.low, .high, .xhigh] {
+            #expect(AppModelVariant.qwen4.defaultSampling(reasoningEffort: effort) == qwen4)
+        }
+        // Effort is a Qwen4 concept (D11); the other families answer with
+        // their own defaults whatever the effort.
+        #expect(AppModelVariant.qwen36.defaultSampling(reasoningEffort: .off) == qwen)
+        #expect(AppModelVariant.int4.defaultSampling(reasoningEffort: .off) == gemma)
+        // And Qwen4's figures are the runtime's family branch exactly, so the
+        // app and the CLI cannot drift apart (the app carries Doubles for the
+        // sliders, the runtime Floats for the generation config).
+        for effort in [Qwen4ReasoningEffort.off, .low, .high, .xhigh] {
+            let app = AppModelVariant.qwen4.defaultSampling(reasoningEffort: effort)
+            let runtime = try #require(FamilySampling.defaults(forFamily: .qwen4Moe,
+                                                               reasoningEffort: effort))
+            #expect(Float(app.temperature) == runtime.temperature)
+            #expect(app.topK == runtime.topK)
+            #expect(Float(app.topP) == runtime.topP)
+        }
     }
 
     /// A file written before the Qwen keys existed reads as it did, and the
@@ -113,12 +146,82 @@ import Testing
         #expect(read.sampling(for: .qwen36) == AppModelVariant.qwen36.defaultSampling)
     }
 
+    /// S27: Qwen4 keeps its sampling under its own keys with the same rules
+    /// as Qwen3.6 — a changed record round-trips, one at the defaults stays
+    /// unsaved, and neither family's record moves.
+    @Test func aChangedQwen4SamplingRoundTripsUnderItsOwnKeys() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent(MacAppSettings.fileName)
+        var settings = MacAppSettings(temperature: 0.2, topK: 64, topP: 0.95)
+        settings.setSampling(AppSamplingValues(temperature: 0.7, topKEnabled: true, topK: 20,
+                                               topPEnabled: true, topP: 0.8),
+                             for: .qwen4)
+        try MacAppSettingsFileStore.save(settings, at: file)
+
+        let read = try #require(try MacAppSettingsFileStore.load(at: file))
+        #expect(read.temperatureQwen4 == 0.7)
+        #expect(read.topKQwen4 == 20)
+        #expect(read.sampling(for: .qwen4).temperature == 0.7)
+        #expect(read.sampling(for: .qwen4).topP == 0.8)
+        #expect(read.temperature == 0.2, "the Gemma record moved over a Qwen4 edit")
+        #expect(read.temperatureQwen36 == nil, "the Qwen3.6 record absorbed a Qwen4 edit")
+        #expect(read.sampling(for: .qwen36) == AppModelVariant.qwen36.defaultSampling)
+        let raw = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        #expect(raw["temperatureQwen4"] as? Double == 0.7)
+    }
+
+    /// A Qwen4 sampling equal to the family defaults was never really moved:
+    /// the overrides are dropped, so the defaults keep steering.
+    @Test func qwen4SamplingAtTheDefaultsStaysUnsaved() throws {
+        var settings = MacAppSettings()
+        settings.setSampling(AppSamplingValues(temperature: 0.7, topKEnabled: true, topK: 20,
+                                               topPEnabled: true, topP: 0.8),
+                             for: .qwen4)
+        #expect(settings.temperatureQwen4 == 0.7)
+        settings.setSampling(AppModelVariant.qwen4.defaultSampling, for: .qwen4)
+        #expect(settings.temperatureQwen4 == nil)
+    }
+
+    /// The Qwen4 thinking and depth keys follow the Qwen3.6 rules exactly:
+    /// the shipped state is remembered as absence, a change round-trips.
+    @Test func qwen4ThinkingAndDepthKeysRoundTripUnderTheirOwnKeys() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent(MacAppSettings.fileName)
+        var settings = MacAppSettings()
+        settings.setThinkingEnabled(false, for: .qwen4)
+        settings.setReasoningDepth(.unbounded, for: .qwen4)
+        try MacAppSettingsFileStore.save(settings, at: file)
+
+        let read = try #require(try MacAppSettingsFileStore.load(at: file))
+        #expect(read.thinkingEnabledQwen4 == false)
+        #expect(!read.thinkingEnabled(for: .qwen4))
+        #expect(read.thinkingEnabled(for: .qwen36), "the Qwen3.6 frame closed over a Qwen4 edit")
+        #expect(read.reasoningDepthQwen4 == .unbounded)
+        #expect(read.reasoningDepth(for: .qwen4) == .unbounded)
+        #expect(read.reasoningDepth(for: .qwen36) == AppReasoningDepth.familyDefault)
+        let raw = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        #expect(raw["thinkingEnabledQwen4"] as? Bool == false)
+        #expect(raw["reasoningDepthQwen4"] as? String == "unbounded")
+
+        // Back at the shipped state, both keys go away again.
+        settings.setThinkingEnabled(true, for: .qwen4)
+        settings.setReasoningDepth(AppReasoningDepth.familyDefault, for: .qwen4)
+        #expect(settings.thinkingEnabledQwen4 == nil)
+        #expect(settings.reasoningDepthQwen4 == nil)
+    }
+
     /// Overrides are written as a complete set; half of one names values no
     /// slider could have produced, which is settings recovery, not guessing.
     @Test(arguments: ["\"temperatureQwen36\":1.5",
                       "\"temperatureQwen36\":1.5,\"topKEnabledQwen36\":true",
                       "\"temperatureQwen36\":3.0,\"topKEnabledQwen36\":true,\"topKQwen36\":20,"
-                          + "\"topPEnabledQwen36\":true,\"topPQwen36\":0.95"])
+                          + "\"topPEnabledQwen36\":true,\"topPQwen36\":0.95",
+                      "\"temperatureQwen4\":1.5",
+                      "\"temperatureQwen4\":1.5,\"topKEnabledQwen4\":true",
+                      "\"temperatureQwen4\":3.0,\"topKEnabledQwen4\":true,\"topKQwen4\":20,"
+                          + "\"topPEnabledQwen4\":true,\"topPQwen4\":0.95"])
     func aDamagedQwenSamplingRecordIsRefused(_ fields: String) throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

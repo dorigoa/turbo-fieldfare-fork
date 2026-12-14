@@ -64,6 +64,12 @@ public func run(args: Args,
                                        stdout: stdout, stderr: stderr,
                                        variant: variant)
         }
+        if variant.family == .qwen4Moe {
+            return await runQwen4Family(args: args, input: input,
+                                        modelURL: modelURL,
+                                        stdout: stdout, stderr: stderr,
+                                        variant: variant)
+        }
         var selectedDevice: MTLDevice?
         if input.hasImages {
             guard let device = MetalContext.makeSystemDefaultDevice() else {

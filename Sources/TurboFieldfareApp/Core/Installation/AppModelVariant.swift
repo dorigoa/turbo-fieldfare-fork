@@ -33,12 +33,15 @@ extension SupportedModelVariant {
     ///
     /// `qwen36` shares the 4-bit profile: embedding, attention and routed
     /// experts at 4 bits, router and shared-expert gate at 8, affine groups
-    /// of 64, the same slot shape `QuantProfile.affine4` describes.
+    /// of 64, the same slot shape `QuantProfile.affine4` describes. `qwen4`
+    /// keeps the router BF16 and its manifest `router` slot (the
+    /// shared-expert gate) at 4 bits: `QuantProfile.qwen4Affine4` (S20).
     public var quantProfile: QuantProfile {
         switch self {
         case .int4: .affine4
         case .int8: .affine8
         case .qwen36: .affine4
+        case .qwen4: .qwen4Affine4
         }
     }
 
@@ -52,6 +55,10 @@ extension SupportedModelVariant {
         switch self {
         case .int4, .int8: .forProfile(quantProfile)
         case .qwen36: .qwen36Provisional
+        // S23's Qwen4 footprint: the Qwen3.6 figures where the architecture
+        // carries over, plus the indexer's 640 B per token. S30 refines it
+        // with the measured peak.
+        case .qwen4: .qwen4Provisional
         }
     }
 
@@ -62,6 +69,7 @@ extension SupportedModelVariant {
         switch self {
         case .int4, .int8: .gemma4_26B_A4B
         case .qwen36: .qwen36_35B_A3B
+        case .qwen4: .qwen4_35B_A3B
         }
     }
 
@@ -78,6 +86,39 @@ extension SupportedModelVariant {
         case .qwen36:
             AppSamplingValues(temperature: 1.0, topKEnabled: true, topK: 20,
                               topPEnabled: true, topP: 0.95)
+        case .qwen4:
+            // Qwen4's own defaults (U4, D14, S27) at the family's shipped
+            // effort: the same numbers the runtime's `FamilySampling` branch
+            // answers for Qwen4 with reasoning, pinned to it test by test.
+            // The app carries Doubles because the sliders and the saved
+            // keys do; the runtime's branch carries Floats for the
+            // generation config.
+            AppSamplingValues(temperature: 1.0, topKEnabled: true, topK: 20,
+                              topPEnabled: true, topP: 0.95)
+        }
+    }
+
+    /// The sampling this variant ships with for one Qwen4 reasoning effort
+    /// (U4, D14, S27). Qwen4 with reasoning runs U4's
+    /// `generation_config.json` values — temperature 1.0, top-k 20, top-p
+    /// 0.95; with effort `off`, the model card's 0.7 / 20 / 0.80. The
+    /// recommended `presence_penalty` 1.5 has no runtime knob: it stays
+    /// unapplied and documented (U4). Effort is a Qwen4 concept (D11); the
+    /// other variants answer with their own family defaults whatever the
+    /// effort. Top-k and top-p filtering ship on, as the Inspector's toggles
+    /// have always defaulted to.
+    public func defaultSampling(reasoningEffort: Qwen4ReasoningEffort) -> AppSamplingValues {
+        switch self {
+        case .int4, .int8, .qwen36:
+            return defaultSampling
+        case .qwen4:
+            switch reasoningEffort {
+            case .off:
+                return AppSamplingValues(temperature: 0.7, topKEnabled: true, topK: 20,
+                                         topPEnabled: true, topP: 0.80)
+            case .low, .high, .xhigh:
+                return defaultSampling
+            }
         }
     }
 
@@ -90,6 +131,7 @@ extension SupportedModelVariant {
         switch self {
         case .int4, .int8: true
         case .qwen36: false
+        case .qwen4: false
         }
     }
 
@@ -102,7 +144,7 @@ extension SupportedModelVariant {
         switch self {
         case .int4:
             return nil
-        case .qwen36, .int8:
+        case .qwen36, .int8, .qwen4:
             let download = Int((Double(approximateDownloadBytes) / 1e9).rounded())
             let memory = recommendedMinimumHostMemoryBytes >> 30
             return "~\(download) GB download; \(memory) GB memory recommended"

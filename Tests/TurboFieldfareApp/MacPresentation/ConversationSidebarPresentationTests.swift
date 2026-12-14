@@ -110,6 +110,25 @@ import TurboFieldfare
             == "an image was not saved")
     }
 
+    /// S27, D13: the label rounds up only within the loaded family's ceiling.
+    /// The default is the 262,144 ceiling every family had before Qwen4, so a
+    /// Gemma or Qwen3.6 chat is never pointed at a rung its model cannot
+    /// address; a Qwen4 chat, which can, is.
+    @Test func theContextLabelStopsAtTheFamilyCeiling() throws {
+        #expect(ConversationRowPresentation.contextLabel(262_416) == "a longer")
+        #expect(ConversationRowPresentation.contextLabel(262_416, ceilingTokens: 1_048_576) == "512K")
+        #expect(ConversationRowPresentation.contextLabel(600_000, ceilingTokens: 1_048_576) == "1M")
+        #expect(ConversationRowPresentation.contextLabel(2_000_000, ceilingTokens: 1_048_576) == "a longer")
+
+        let gemma = try #require(ConversationStateNotice.content(
+            for: .needsContext(required: 262_416), currentContext: 262_144))
+        #expect(gemma.message.contains("Raising the context to a longer"))
+        let qwen4 = try #require(ConversationStateNotice.content(
+            for: .needsContext(required: 262_416), currentContext: 262_144,
+            ceilingTokens: 1_048_576))
+        #expect(qwen4.message.contains("Raising the context to 512K"))
+    }
+
     /// Raising the context reloads the model and ends the chat that is open.
     /// Finding that out afterwards is the failure this copy exists to prevent.
     @Test func theNoticeNamesTheContextAndWhatRaisingItCosts() throws {

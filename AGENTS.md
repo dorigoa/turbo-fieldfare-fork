@@ -1,7 +1,7 @@
 # TurboFieldfare
 
-Swift and Metal inference for Gemma 4 26B-A4B and Qwen3.6 35B-A3B on Apple
-Silicon.
+Swift and Metal inference for Gemma 4 26B-A4B, Qwen3.6 35B-A3B and Qwen4
+35B-A3B on Apple Silicon.
 
 ## Scope
 
@@ -44,9 +44,17 @@ swift run -c release TurboFieldfareCLI \
   --messages-file docs/benchmark-prompts/real-generation-v1/short-explanation.json \
   --no-thinking \
   --max-new 256
+swift run -c release TurboFieldfareRepack --variant qwen4 --dry-run --output scratch/qwen4.gturbo
+swift run -c release TurboFieldfareRepack --variant qwen4 --output scratch/qwen4.gturbo
+swift run -c release TurboFieldfareRepack --verify-install --input-gturbo scratch/qwen4.gturbo
+swift run -c release TurboFieldfareCLI \
+  --model scratch/qwen4.gturbo \
+  --messages-file docs/benchmark-prompts/real-generation-v1/short-explanation.json \
+  --no-thinking \
+  --max-new 256
 ```
 
-The installer streams the pinned model without staging the full source checkpoint. Set `HF_TOKEN` only if requested. The download is about 15 GB for the default 4-bit QAT model (`--variant int4`), about 27 GB for the experimental 8-bit one (`--variant int8`), which needs a 16 GB Mac or larger, and about 20 GB for Qwen3.6 35B-A3B 4-bit (`--variant qwen36`), which installs 47 files totalling 19.6 GB; do not download the 8-bit or the Qwen checkpoint unless the user asks. `--dry-run` reads only metadata and shard headers. Keep each variant in its own directory. Cancellation preserves verified completed ranges; continue them with `--resume` and the same `--variant`, or remove them with `--discard-partial --output scratch/gemma4.gturbo`. The CLI and server read the variant from the manifest of the `--model` directory and print it.
+The installer streams the pinned model without staging the full source checkpoint. Set `HF_TOKEN` only if requested. The download is about 15 GB for the default 4-bit QAT model (`--variant int4`), about 27 GB for the experimental 8-bit one (`--variant int8`), which needs a 16 GB Mac or larger, about 20 GB for Qwen3.6 35B-A3B 4-bit (`--variant qwen36`), which installs 47 files totalling 19.6 GB, and about 31.3 GB for Qwen4 35B-A3B 4-bit (`--variant qwen4`), which needs a 16 GB Mac or larger; do not download the 8-bit or the Qwen checkpoints unless the user asks. `--dry-run` reads only metadata and shard headers. Keep each variant in its own directory. Cancellation preserves verified completed ranges; continue them with `--resume` and the same `--variant`, or remove them with `--discard-partial --output scratch/gemma4.gturbo`. The CLI and server read the variant from the manifest of the `--model` directory and print it.
 
 ## Local server
 
@@ -72,7 +80,7 @@ or Preview macros. Run `ruby Scripts/check_swiftui_macros.rb --self-test` and
 
 ## Test rules
 
-Before a model run, require macOS 26+, Swift 6.2+, enough disk, acceptable `memory_pressure -Q`, a completed `scratch/gemma4.gturbo`, `scratch/gemma4-8bit.gturbo` or `scratch/qwen36.gturbo` (the model the run uses, proved by reading a byte of its `manifest.json` and not by the path existing), and no process from `pgrep -fl 'TurboFieldfareServer|TurboFieldfareMac|TurboFieldfareDecodeService|TurboFieldfareCLI|TurboFieldfarePackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm'`. If a check fails, inform the user and stop; do not terminate apps or delete or reinstall the model.
+Before a model run, require macOS 26+, Swift 6.2+, enough disk, acceptable `memory_pressure -Q`, a completed `scratch/gemma4.gturbo`, `scratch/gemma4-8bit.gturbo`, `scratch/qwen36.gturbo` or `scratch/qwen4.gturbo` (the model the run uses, proved by reading a byte of its `manifest.json` and not by the path existing), and no process from `pgrep -fl 'TurboFieldfareServer|TurboFieldfareMac|TurboFieldfareDecodeService|TurboFieldfareCLI|TurboFieldfarePackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm'`. If a check fails, inform the user and stop; do not terminate apps or delete or reinstall the model.
 
 Run package tests through `Scripts/test.sh`. Run only one app, CLI, or model-using test at a time.
 
@@ -91,12 +99,16 @@ Report the commit, hardware and RAM, macOS, Swift version, model variant, exact 
 
 ## App controls
 
-The Mac app sends prompts through the pinned Gemma 4 IT chat format. It
-exposes context length, temperature, Top-K, Top-P, expert-cache slots, prefill,
-Expert prefetch, and RDADVISE. Prefetch defaults on in the Mac app and off in the
-CLI/server, which support `--early-expert-read off|router`. It serves Gemma only.
-The Mac selection is saved and requires reload.
-The defaults are temperature `0.2`, Top-K `64`, and Top-P `0.95`.
+The Mac app sends prompts through the pinned chat format of the selected
+family: Gemma 4 IT, Qwen3.6, or Qwen4. It exposes context length,
+temperature, Top-K, Top-P, expert-cache slots, prefill, Expert prefetch, and
+RDADVISE. Prefetch defaults on in the Mac app and off in the CLI/server,
+which support `--early-expert-read off|router`; prefetch is Gemma only. The
+app also exposes the family's reasoning control: Qwen3.6 reasoning depth, or
+for Qwen4 the native `--reasoning-effort off|low|high|xhigh`. The Mac
+selection is saved and requires reload.
+The defaults are temperature `0.2`, Top-K `64`, and Top-P `0.95` for Gemma;
+Qwen3.6 and Qwen4 use their checkpoint's own reference values.
 The app saves conversation history locally and retains one live FP16 KV lineage.
 Browsing the sidebar preserves that lineage; continuing another saved chat
 replays its recorded tokens and replaces it. See

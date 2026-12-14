@@ -22,6 +22,7 @@ import Testing
         #expect(settings.selectedModelPath(for: .int4) == "/models/gemma4.gturbo")
         #expect(settings.selectedModelPath(for: .int8) == nil)
         #expect(settings.selectedModelPath(for: .qwen36) == nil)
+        #expect(settings.selectedModelPath(for: .qwen4) == nil)
         #expect(settings.contextTokens == 16_384)
         #expect(settings.textSize == .large)
     }
@@ -34,13 +35,15 @@ import Testing
         let written = MacAppSettings(selectedModelPath: "/models/gemma4.gturbo",
                                      modelVariant: variant,
                                      selectedModelPathInt8: "/models/gemma4-8bit.gturbo",
-                                     selectedModelPathQwen36: "/models/qwen36.gturbo")
+                                     selectedModelPathQwen36: "/models/qwen36.gturbo",
+                                     selectedModelPathQwen4: "/models/qwen4.gturbo")
         try MacAppSettingsFileStore.save(written, at: file)
 
         let read = try #require(try MacAppSettingsFileStore.load(at: file))
         #expect(read == written)
         #expect(read.selectedModelPath(for: .int8) == "/models/gemma4-8bit.gturbo")
         #expect(read.selectedModelPath(for: .qwen36) == "/models/qwen36.gturbo")
+        #expect(read.selectedModelPath(for: .qwen4) == "/models/qwen4.gturbo")
     }
 
     /// What an older build reads: the version it accepts, the 4-bit location

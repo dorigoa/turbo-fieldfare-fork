@@ -31,6 +31,7 @@ public enum AccessibilityID: String, CaseIterable, Sendable {
     case settingsModelVariantFourBit = "settings.modelVariant.fourBit"
     case settingsModelVariantEightBit = "settings.modelVariant.eightBit"
     case settingsModelVariantQwen = "settings.modelVariant.qwen"
+    case settingsModelVariantQwenFour = "settings.modelVariant.qwenFour"
 
     public static func textSizeOption(_ size: AppTextSize) -> AccessibilityID {
         switch size {
@@ -49,6 +50,7 @@ public enum AccessibilityID: String, CaseIterable, Sendable {
         case .int4: .settingsModelVariantFourBit
         case .int8: .settingsModelVariantEightBit
         case .qwen36: .settingsModelVariantQwen
+        case .qwen4: .settingsModelVariantQwenFour
         }
     }
 
@@ -112,6 +114,7 @@ public enum AccessibilityID: String, CaseIterable, Sendable {
     case inspectorTopPValue = "inspector.topP.value"
     case inspectorThinking = "inspector.thinking"
     case inspectorReasoningDepth = "inspector.reasoningDepth"
+    case inspectorReasoningEffort = "inspector.reasoningEffort"
     case inspectorPrefill = "inspector.prefill"
     case inspectorExpertPrefetch = "inspector.expertPrefetch"
     case inspectorRDAdvise = "inspector.rdadvise"

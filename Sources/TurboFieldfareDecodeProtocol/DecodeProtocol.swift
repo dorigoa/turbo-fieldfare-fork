@@ -128,6 +128,13 @@ public struct DecodeGenerationRequest: Codable, Sendable {
     /// control, used to get. Ignored by families whose template has no thinking
     /// frame, and by a turn that opens no block.
     public var reasoningBudgetTokens: Int?
+    /// Qwen4's native reasoning effort for this turn (D11, S28 step 3): the
+    /// raw name of the runtime's effort — "off", "low", "high", or "xhigh".
+    /// Optional for the same reason as `enableThinking` above: absent means
+    /// the model default (`high`), so a peer predating the field, or a client
+    /// that has no effort control, changes nothing. Ignored by families whose
+    /// thinking control is not the native effort.
+    public var reasoningEffort: String?
 
     public init(prompt: String,
                 imageAttachments: [DecodeImageAttachment]? = nil,
@@ -139,7 +146,8 @@ public struct DecodeGenerationRequest: Codable, Sendable {
                 conversationEpoch: UUID? = nil,
                 turnIndex: Int? = nil,
                 enableThinking: Bool? = nil,
-                reasoningBudgetTokens: Int? = nil) {
+                reasoningBudgetTokens: Int? = nil,
+                reasoningEffort: String? = nil) {
         self.conversationEpoch = conversationEpoch
         self.turnIndex = turnIndex
         self.prompt = prompt
@@ -154,6 +162,7 @@ public struct DecodeGenerationRequest: Codable, Sendable {
         self.generationID = generationID
         self.enableThinking = enableThinking
         self.reasoningBudgetTokens = reasoningBudgetTokens
+        self.reasoningEffort = reasoningEffort
     }
 }
 

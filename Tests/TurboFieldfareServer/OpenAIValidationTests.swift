@@ -1199,6 +1199,15 @@ struct ServerArgumentTests {
     /// allowlist rather than the machine the suite happens to run on.
     private static let sixteenGigabyteHost: UInt64 = 17_179_869_184
     private static let eightGigabyteHost: UInt64 = 8_589_934_592
+    /// Backs the 1,048,576 rung even with the memory check's Gemma geometry,
+    /// so the Qwen4 cases below test the ceiling gate, not the host.
+    private static let sixtyFourGigabyteHost: UInt64 = 64 << 30
+    private static let qwen4 = ServerModelVariant(
+        profile: .qwen4Affine4,
+        manifestModelID: "mlx-community/Qwen4-35B-A3B-4bit-text",
+        family: .qwen4Moe)
+    private static let gemma4Bit = ServerModelVariant(
+        profile: .affine4, manifestModelID: "mlx-community/gemma-4-26b-a4b-it-4bit")
 
     @Test(arguments: ServerArguments.allowedMaxContext)
     func everyAllowedContextParses(_ maxContext: Int) throws {
@@ -1222,6 +1231,16 @@ struct ServerArgumentTests {
         for context in ServerArguments.allowedMaxContext {
             #expect(ServerArguments.usage.contains(String(context)), "context \(context)")
         }
+        // D13: the Qwen4-only rungs sit above the Gemma ceiling and up to the
+        // Qwen4 one, sorted and disjoint from the shared list, and the help
+        // text names them too.
+        let qwen4Ceiling = ArchConfig.qwen4_35B_A3B.maxPositionEmbeddings
+        #expect(ServerArguments.qwen4OnlyMaxContext.allSatisfy { $0 > ceiling && $0 <= qwen4Ceiling })
+        #expect(ServerArguments.qwen4OnlyMaxContext == ServerArguments.qwen4OnlyMaxContext.sorted())
+        #expect(Set(ServerArguments.qwen4OnlyMaxContext).isDisjoint(with: Set(ServerArguments.allowedMaxContext)))
+        for context in ServerArguments.qwen4OnlyMaxContext {
+            #expect(ServerArguments.usage.contains(String(context)), "context \(context)")
+        }
     }
 
     @Test(arguments: [262_145, 100_000])
@@ -1231,6 +1250,35 @@ struct ServerArgumentTests {
                 ["--model", "model.gturbo", "--max-context", String(maxContext)],
                 hostMemoryBytes: Self.sixteenGigabyteHost,
                 environment: [:])
+        }
+    }
+
+    /// D13: the rungs above 262,144 belong to the family that addresses them.
+    /// A Qwen4 manifest — witnessed by the `qwen4Affine4` profile — admits
+    /// them; the shared rungs still parse for it too.
+    @Test(arguments: [524_288, 1_048_576])
+    func qwen4RungsParseForTheQwen4Family(_ maxContext: Int) throws {
+        let arguments = try ServerArguments.parse(
+            ["--model", "model.gturbo", "--max-context", String(maxContext)],
+            hostMemoryBytes: Self.sixtyFourGigabyteHost,
+            environment: [:],
+            readModelVariant: { _ in Self.qwen4 })
+        #expect(arguments.maxContext == maxContext)
+    }
+
+    /// Every other family — and a directory without a manifest — is refused
+    /// the Qwen4 rungs with the same string the parser gave them before the
+    /// rungs existed.
+    @Test(arguments: [524_288, 1_048_576])
+    func qwen4RungsAreRefusedForEveryOtherFamily(_ maxContext: Int) throws {
+        for variant in [Self.gemma4Bit, nil] {
+            #expect(throws: ServerArgumentError.invalid("--max-context is not supported")) {
+                try ServerArguments.parse(
+                    ["--model", "model.gturbo", "--max-context", String(maxContext)],
+                    hostMemoryBytes: Self.sixtyFourGigabyteHost,
+                    environment: [:],
+                    readModelVariant: { _ in variant })
+            }
         }
     }
 

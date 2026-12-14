@@ -32,6 +32,8 @@ import TurboFieldfareValidationSupport
         switch profile {
         case .affine4: try PrefillInt4QMM(context: context)
         case .affine8: try PrefillInt8QMM(context: context)
+        case .qwen4Affine4:
+            throw QuantProfileError.runtimeKernelsUnavailable(profile)
         }
     }
 
@@ -40,6 +42,8 @@ import TurboFieldfareValidationSupport
         switch profile {
         case .affine4: try PrefillEmbedLookupInt4(context: context)
         case .affine8: try PrefillEmbedLookupInt8(context: context)
+        case .qwen4Affine4:
+            throw QuantProfileError.runtimeKernelsUnavailable(profile)
         }
     }
 

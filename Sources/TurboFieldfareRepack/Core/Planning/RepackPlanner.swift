@@ -101,6 +101,9 @@ struct RepackPlan: Sendable {
     /// Qwen hybrid block (C4) written to `manifest.json -> qwen35`;
     /// `nil` for Gemma 4.
     var qwen35: GTurboManifestQwen35V1? = nil
+    /// Qwen4 block (C4) written to `manifest.json -> qwen4`;
+    /// `nil` for every family other than `qwen4_moe`.
+    var qwen4: GTurboManifestQwen4V1? = nil
 }
 
 // MARK: - Planner
@@ -320,6 +323,14 @@ enum RepackPlanner {
                             shardHeaders: [Safetensors.Header],
                             outputDir: String) throws -> RepackPlan {
 
+        // Qwen4 dispatch (migration S6): the Qwen4 tensor map lives in
+        // `Qwen4RepackMap`; the Gemma and Qwen 3.5 paths below are untouched.
+        if arch.modelFamily == GTurboModelFamily.qwen4Moe.rawValue {
+            return try Qwen4RepackMap.plan(meta: meta, arch: arch,
+                                           shardHeaders: shardHeaders,
+                                           outputDir: outputDir)
+        }
+
         // Companion tensors may live in different shards, so resolve them
         // through one global registry.
         var registry: [String: SourceTensor] = [:]
@@ -409,7 +420,8 @@ enum RepackPlanner {
                           excludedMultimodalTensorNames: excludedMultimodalNames,
                           residentQuantizedWeightAlignment: weightAlignment,
                           modelFamily: arch.modelFamily,
-                          qwen35: arch.qwen35)
+                          qwen35: arch.qwen35,
+                          qwen4: arch.qwen4)
     }
 
     /// Resident alignment for quantized weights in an all-8-bit (`affine8`)

@@ -2,7 +2,7 @@
 
 `TurboFieldfareServer` exposes a local Chat Completions API, and Anthropic's
 [Messages API](#anthropic-messages-api-and-claude-code) for Claude Code, for
-one model, Gemma 4 or [Qwen3.6](#qwen36). It binds to `127.0.0.1` by default and has no
+one model: Gemma 4, [Qwen3.6](#qwen36), or [Qwen4](#qwen4). It binds to `127.0.0.1` by default and has no
 authentication or TLS. Do not expose it through a proxy or tunnel; to reach it
 from another machine on a network you trust, see
 [Listen on another address](#listen-on-another-address).
@@ -298,6 +298,51 @@ The differences from Gemma:
   `image_not_supported` and the message "image input is not available for
   this model"; `--vision-pack` with a Qwen model is refused at startup.
 
+## Qwen4
+
+The server also serves Qwen4-35B-A3B (4-bit). Pass its model directory; the
+server reads the family from the manifest, and the `model opened` and ready
+lines name it with `family=qwen4_moe`:
+
+```bash
+.build/release/TurboFieldfareServer \
+  --model scratch/qwen4.gturbo \
+  --port 8080 \
+  --max-context 16384
+```
+
+The API model ID is the one its manifest records,
+`mlx-community/Qwen4-35B-A3B-4bit-text`; `--model-id` replaces it as for Gemma.
+The differences from Qwen3.6:
+
+- **Reasoning.** The effort is the model's native one, not a token budget:
+  `reasoning_effort` takes `none`, `minimal`, `low`, `medium`, `high`, or
+  `xhigh` — `none` answers without a thinking block, `minimal` and `low`
+  reason briefly, `medium` and `high` reason as the model prefers, and
+  `xhigh` reasons the most. The default is `high`.
+  `chat_template_kwargs` accepts `enable_thinking`, `reasoning_effort`
+  (`off`, `low`, `high`, or `xhigh`), and `preserve_thinking` (whether
+  earlier turns keep their reasoning when the history replays); a
+  conflicting combination returns `invalid_value` naming the conflict. The
+  reasoning text never reaches `content`. Any other `reasoning_effort` value
+  returns `unsupported_value`.
+- **Sampling defaults.** A request that omits `temperature`, `top_k` or
+  `top_p` gets the reference values for the resolved effort: 1.0, 20 and 0.95
+  with reasoning, 0.7, 20 and 0.80 at `none`. Values the request sets are
+  used as given.
+- **Context length.** `--max-context` also admits 524288 and 1048576, the
+  checkpoint's own positions; every other family still stops at 262144.
+- **Tool calls.** As Qwen3.6: the schemas render into the model's chat
+  format, calls come back in the OpenAI `tool_calls` field with
+  `finish_reason` `tool_calls`, and a call to a tool the request did not
+  declare fails the request instead of reaching the client.
+- **Prompt reuse.** As Qwen3.6: a request is reused only as a continuation
+  at the exact end of the cached prompt; any other request runs a full
+  prefill. The resumed continuation opens the generation prompt the request
+  asked for, effort included.
+- **Images.** Not available, as Qwen3.6: a request with an image gets HTTP
+  400 with `image_not_supported`.
+
 ## Connect a client
 
 The base URL is `http://127.0.0.1:8080/v1`. Some client libraries require an
@@ -436,6 +481,11 @@ How the translation reads a request:
   `budget_tokens` of up to 256, 1,024, or 4,096 maps to the `low`, `medium`,
   or `high` reasoning depth; a larger budget reasons unbounded. Reasoning is
   not returned as `thinking` blocks. Gemma ignores `thinking`.
+- For Qwen4, `thinking` `{"type":"disabled"}` — or a `budget_tokens` of 0 —
+  turns reasoning off, and a budget maps onto the native effort: below 2,048
+  `low`, below 16,384 `high`, 16,384 or more `xhigh`; a request without a
+  budget reasons at the `high` default. Reasoning is not returned as
+  `thinking` blocks.
 - Tool schemas are reduced to what the chat templates render: `$schema` and
   references are dropped, untyped nodes get a type, and unions other than
   string constants or one type plus null collapse to their common type or
@@ -553,9 +603,10 @@ refused rather than silently ignored. `response_format` is accepted only as
 `{"type": "text"}`; `json_object` and `json_schema` return
 `unsupported_value`, as do `logit_bias`, `top_logprobs`,
 `verbosity`, `modalities`, `audio`, `prediction`, `web_search_options`, and
-the legacy `functions` and `function_call`. `reasoning_effort` is read only
-under Qwen3.6 (see [Qwen3.6](#qwen36)) and returns `unsupported_value` for
-every other family. `response_format` must be an object; any
+the legacy `functions` and `function_call`. `reasoning_effort` is read under
+Qwen3.6 (see [Qwen3.6](#qwen36)) as a reasoning-depth budget and under
+[Qwen4](#qwen4) as the model's native effort; it returns
+`unsupported_value` for every other family. `response_format` must be an object; any
 other JSON value returns `invalid_value`. `user`, `store`, `metadata`,
 `service_tier`, `prompt_cache_key`, and `safety_identifier` are accepted and
 ignored. A top-level field set to `null` is treated as absent. Fields inside
@@ -567,7 +618,8 @@ The server supports one model and one choice. It does not support the Responses
 API, legacy Completions, embeddings, structured output,
 batching, log probabilities, or remote model switching.
 
-Context length can be 4K, 8K, 16K, 32K, 64K, 96K, 128K, 192K, or 256K.
+Context length can be 4K, 8K, 16K, 32K, 64K, 96K, 128K, 192K, or 256K; a
+Qwen4 model also admits 512K and 1M (see [Qwen4](#qwen4)).
 The default is 16K. Before loading the model, the server checks whether the
 selected context and expert cache fit its memory estimate for your Mac and the
 model's variant, which it reads from the model's manifest. The 8-bit model

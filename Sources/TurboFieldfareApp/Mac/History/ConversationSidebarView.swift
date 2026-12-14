@@ -421,7 +421,8 @@ struct ConversationSidebarView: View {
                     .foregroundStyle(.primary)
                 Text(ConversationRowPresentation.subtitle(
                     entry, state: model.continuability(of: entry),
-                    recordedVariant: model.recordedOtherVariant(of: entry)))
+                    recordedVariant: model.recordedOtherVariant(of: entry),
+                    ceilingTokens: model.contextCeilingTokens))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

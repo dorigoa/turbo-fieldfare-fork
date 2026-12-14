@@ -1,4 +1,5 @@
 import AppKit
+import TurboFieldfare
 import TurboFieldfareAppCore
 import TurboFieldfareMacPresentation
 import SwiftUI
@@ -227,7 +228,6 @@ struct InspectorView: View {
     private var modelSection: some View {
         Section("Model") {
             LabeledContent("Model") {
-                // Every catalog entry is selectable here, Qwen3.6 included.
                 Picker("Model", selection: modelVariantBinding) {
                     ForEach(AppModelVariant.allCases, id: \.self) { variant in
                         Text(variant.shortLabel).tag(variant)
@@ -351,11 +351,15 @@ struct InspectorView: View {
     private var memorySection: some View {
         Section("Memory") {
             LabeledContent("Context") {
-                // Only the sizes this Mac can back. Offering one it cannot
-                // would put a row in the menu that every load then refuses.
+                // The sizes this Mac can back, plus Qwen4's long-context
+                // rungs (512K, 1M) shown disabled with the reason when
+                // admission withholds them here (S27).
                 Picker("Context", selection: contextTokensBinding) {
-                    ForEach(model.contextOptions) { option in
-                        Text(option.menuLabel(config: model.admissionArchConfig)).tag(option.tokens)
+                    ForEach(model.contextMenuRows) { row in
+                        Text(row.option.menuLabel(config: model.admissionArchConfig))
+                            .tag(row.option.tokens)
+                            .disabled(!row.isEnabled)
+                            .help(row.reason ?? "")
                     }
                 }
                 .pickerStyle(.menu)
@@ -459,6 +463,25 @@ struct InspectorView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+            } else if model.isReasoningEffortControlAvailable {
+                // D11 (S28 step 3): Qwen4's thinking control is the native
+                // effort, in place of the switch the other reasoning family
+                // has. The depth picker stays away: the token budgets do not
+                // apply to Qwen4.
+                LabeledContent("Reasoning effort") {
+                    Picker("Reasoning effort", selection: $model.qwen4ReasoningEffort) {
+                        ForEach(Qwen4ReasoningEffort.allCases, id: \.rawValue) { effort in
+                            Text(effort.rawValue.capitalized).tag(effort)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .fixedSize()
+                    .accessibilityIdentifier(.inspectorReasoningEffort)
+                }
+                Text("How hard the model thinks before answering: a higher effort reasons longer. Off closes the thinking block. The reasoning never becomes part of the reply.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .disabled(model.isRunning || model.loadState.isLoading

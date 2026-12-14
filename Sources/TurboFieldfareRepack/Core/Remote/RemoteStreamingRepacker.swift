@@ -1,4 +1,5 @@
 import Foundation
+import TurboFieldfareFormat
 public struct RemoteStreamingRepackOptions: Sendable {
     public let repoID: String
     public let revision: String
@@ -235,9 +236,18 @@ public final class RemoteStreamingRepacker {
                                                   rangeChunkBytes: options.rangeChunkBytes,
                                                   layoutMode: "identity",
                                                   layoutOrderSha256: nil)
+        // Qwen4 n-gram tables (S7, D8/C5): planned from the shard headers
+        // like everything else, so a dry run lists them and a real install
+        // packs them after the payload. Every other family keeps `nil`.
+        let ngramPlan = plan.modelFamily == GTurboModelFamily.qwen4Moe.rawValue
+            ? try Qwen4NgramPlan.plan(shardHeaders: snapshot.shardHeaders,
+                                      numLayers: plan.arch.numLayers)
+            : nil
         // Derives the manifest's bits per slot now, so a source the manifest
         // cannot describe fails before the payload transfer, not after it.
-        let summary = try RemoteRepackPlanSummary(plan: plan, rangePlan: rangePlan)
+        let summary = try RemoteRepackPlanSummary(plan: plan,
+                                                  rangePlan: rangePlan,
+                                                  ngramPlan: ngramPlan)
         var checkpoint = saved ?? RemoteInstallCheckpoint(
             repoID: options.repoID,
             requestedRevision: options.revision,
@@ -273,7 +283,11 @@ public final class RemoteStreamingRepacker {
         }
         let outputBytes = plan.resident.totalSize
             + plan.layers.reduce(UInt64(0)) { $0 + $1.fileSize }
-        progress(.planning(downloadBytes: rangePlan.remoteBytesToDownload,
+            + (ngramPlan?.totalBytes ?? 0)
+        // The n-gram tables download at exactly their installed size (each
+        // record is its weight, scales and biases), so they join both figures.
+        progress(.planning(downloadBytes: rangePlan.remoteBytesToDownload
+                                + (ngramPlan?.totalBytes ?? 0),
                            outputBytes: outputBytes))
         let reusedDestinationBytes = checkpoint.completedRanges.reduce(UInt64(0)) {
             $0 + $1.destinationBytes
@@ -379,12 +393,23 @@ public final class RemoteStreamingRepacker {
                              path: layoutPath,
                              progress: progress)
 
+        if let ngramPlan {
+            try Task.checkCancellation()
+            try await packQwen4NgramTables(plan: ngramPlan,
+                                           snapshot: snapshot,
+                                           remote: remote,
+                                           resolvedCommit: snapshot.resolvedCommit,
+                                           partialDirectory: paths.partialDirectory,
+                                           progress: progress)
+        }
+
         try Task.checkCancellation()
         try await copyRemoteMetadataSidecars(snapshot: snapshot,
                                              remote: remote,
                                              partialDir: paths.partialDirectory,
                                              progress: progress)
         try? FileManager.default.removeItem(atPath: paths.rangeTemporaryFile)
+        try Qwen4NgramWriter.removeResumeState(partialDirectory: paths.partialDirectory)
         try? FileManager.default.removeItem(atPath: paths.metadataDirectory)
         progress(.finalizing)
         try Task.checkCancellation()
@@ -443,7 +468,7 @@ public final class RemoteStreamingRepacker {
             tokenizerFiles["config.json"] = config.size
         }
         let pinned = remote.pinned(commit: snapshot.resolvedCommit)
-        for file in Self.tokenizerSidecars {
+        for file in Self.tokenizerSidecars(modelFamily: snapshot.arch.modelFamily) {
             try Task.checkCancellation()
             do {
                 let info = try await pinned.resolveFileInfo(filename: file.name, audit: audit)
@@ -458,14 +483,29 @@ public final class RemoteStreamingRepacker {
                                             tokenizerFiles: tokenizerFiles)
     }
 
-    /// Tokenizer files copied into `tokenizer/`, with their size caps.
-    private static let tokenizerSidecars: [(name: String, cap: UInt64, required: Bool)] = [
-        ("tokenizer.json", 64 * 1024 * 1024, true),
-        ("tokenizer_config.json", 4 * 1024 * 1024, true),
-        ("special_tokens_map.json", 1 * 1024 * 1024, false),
-        ("chat_template.jinja", 4 * 1024 * 1024, false),
-        ("chat_template.json", 4 * 1024 * 1024, false),
-    ]
+    /// Tokenizer files copied into `tokenizer/`, with their size caps,
+    /// selected by model family (S6 step 2). Qwen4 installs exactly the four
+    /// C6 files, all required: the checkpoint pins them and the runtime
+    /// tokenizer folder must hold all four. Every other family keeps the
+    /// historical list byte-for-byte.
+    private static func tokenizerSidecars(modelFamily: String?)
+        -> [(name: String, cap: UInt64, required: Bool)] {
+        if modelFamily == GTurboModelFamily.qwen4Moe.rawValue {
+            return [
+                ("tokenizer.json", 64 * 1024 * 1024, true),
+                ("tokenizer_config.json", 4 * 1024 * 1024, true),
+                ("chat_template.jinja", 4 * 1024 * 1024, true),
+                ("generation_config.json", 1 * 1024 * 1024, true),
+            ]
+        }
+        return [
+            ("tokenizer.json", 64 * 1024 * 1024, true),
+            ("tokenizer_config.json", 4 * 1024 * 1024, true),
+            ("special_tokens_map.json", 1 * 1024 * 1024, false),
+            ("chat_template.jinja", 4 * 1024 * 1024, false),
+            ("chat_template.json", 4 * 1024 * 1024, false),
+        ]
+    }
 
     private func validateOptions() throws {
         guard options.rangeChunkBytes > 0,
@@ -567,6 +607,41 @@ public final class RemoteStreamingRepacker {
         return valid.sorted { $0.id < $1.id }
     }
 
+    /// Packs the Qwen4 n-gram tables after the payload (S7): head files and
+    /// `ngram/layout.json` are written, validated against the pinned 3.5
+    /// constants, and recorded for the manifest like every other output.
+    private func packQwen4NgramTables(plan ngramPlan: Qwen4NgramPlan,
+                                      snapshot: RemoteSnapshot,
+                                      remote: HuggingFaceRemoteSource,
+                                      resolvedCommit: String,
+                                      partialDirectory: String,
+                                      progress: @escaping @Sendable (ModelInstallProgress) -> Void)
+        async throws {
+        let source = Qwen4NgramHTTPByteSource(remote: remote.pinned(commit: resolvedCommit),
+                                              files: snapshot.remoteFiles,
+                                              audit: audit)
+        try await Qwen4NgramWriter.writeAll(plan: ngramPlan,
+                                            source: source,
+                                            partialDirectory: partialDirectory,
+                                            audit: audit)
+        let ngramDirectory = (partialDirectory as NSString)
+            .appendingPathComponent(Qwen4NgramPlan.directoryName)
+        let layoutPath = (ngramDirectory as NSString).appendingPathComponent("layout.json")
+        let layoutData = try Qwen4NgramLayoutV1.encode(plan: ngramPlan)
+        try Qwen4NgramLayoutV1.decode(layoutData).validate()
+        try writeSmall(path: layoutPath, data: layoutData)
+        for head in ngramPlan.heads {
+            try Task.checkCancellation()
+            try recordOutputFile(
+                relativePath: "ngram/\(head.fileName)",
+                path: (ngramDirectory as NSString).appendingPathComponent(head.fileName),
+                progress: progress)
+        }
+        try recordOutputFile(relativePath: "ngram/layout.json",
+                             path: layoutPath,
+                             progress: progress)
+    }
+
     private func recordOutputFile(relativePath: String,
                                   path: String,
                                   progress: @Sendable (ModelInstallProgress) -> Void) throws {
@@ -609,7 +684,7 @@ public final class RemoteStreamingRepacker {
         }
 
         let pinned = remote.pinned(commit: snapshot.resolvedCommit)
-        for file in Self.tokenizerSidecars {
+        for file in Self.tokenizerSidecars(modelFamily: snapshot.arch.modelFamily) {
             try Task.checkCancellation()
             let info: RemoteFileInfo
             do {

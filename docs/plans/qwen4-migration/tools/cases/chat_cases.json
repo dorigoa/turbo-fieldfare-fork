@@ -1,0 +1,363 @@
+[
+ {
+  "name": "no-system-simple",
+  "messages": [
+   {"role": "user", "content": "Ciao, come stai?"}
+  ]
+ },
+ {
+  "name": "no-system-no-generation-prompt",
+  "add_generation_prompt": false,
+  "messages": [
+   {"role": "user", "content": "Hello, world!"}
+  ]
+ },
+ {
+  "name": "with-system",
+  "messages": [
+   {"role": "system", "content": "Sei un assistente utile che risponde in italiano."},
+   {"role": "user", "content": "Qual è la capitala della Francia?"}
+  ]
+ },
+ {
+  "name": "with-system-no-generation-prompt",
+  "add_generation_prompt": false,
+  "messages": [
+   {"role": "system", "content": "Be concise."},
+   {"role": "user", "content": "Name one planet."}
+  ]
+ },
+ {
+  "name": "developer-role",
+  "messages": [
+   {"role": "developer", "content": "Rispondi sempre con una sola frase."},
+   {"role": "user", "content": "Che ore sono?"}
+  ]
+ },
+ {
+  "name": "two-system-turns",
+  "messages": [
+   {"role": "system", "content": "Istruzione principale."},
+   {"role": "system", "content": "Istruzione separata dall'utente."},
+   {"role": "user", "content": "Ok?"}
+  ]
+ },
+ {
+  "name": "one-tool",
+  "tools": [
+   {"type": "function", "function": {"name": "get_weather", "description": "Ottiene il meteo per una città — unità in c o f", "parameters": {"required": ["citta"], "type": "object", "properties": {"citta": {"type": "string", "description": "nome della città, anche con à/è/ù"}, "unità": {"type": "string", "enum": ["c", "f"], "description": "unità di misura"}}}}}
+  ],
+  "messages": [
+   {"role": "user", "content": "Che tempo fa a Bologna?"}
+  ]
+ },
+ {
+  "name": "tools-without-system",
+  "tools": [
+   {"type": "function", "function": {"name": "get_weather", "description": "Meteo", "parameters": {"type": "object", "properties": {"citta": {"type": "string"}}}}}
+  ],
+  "messages": [
+   {"role": "user", "content": "Meteo a Roma?"}
+  ]
+ },
+ {
+  "name": "three-tools-multiple-calls",
+  "tools": [
+   {"type": "function", "function": {"name": "get_weather", "description": "Ottiene il meteo — città in UTF-8 come Milano", "parameters": {"required": ["citta"], "type": "object", "properties": {"citta": {"type": "string"}, "unita": {"type": "string", "enum": ["c", "f"]}}}}},
+   {"type": "function", "function": {"name": "send_email", "description": "Invia una mail con allegati opzionali", "parameters": {"type": "object", "properties": {"destinatario": {"type": "string"}, "corpo": {"type": "string"}, "allegati": {"type": "array", "items": {"type": "string"}}}}}},
+   {"type": "function", "function": {"name": "search", "description": "Cerca sul web", "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}, "filters": {"type": "object", "properties": {"lang": {"type": "string"}}}, "verbose": {"type": "boolean"}}}}}
+  ],
+  "messages": [
+   {"role": "user", "content": "Che tempo fa a Milano? E manda una mail a luca@example.it con gli allegati rapporto.pdf e foto.jpg. Poi cerca 'biglietti roma' con limit 5."},
+   {"role": "assistant", "content": null, "tool_calls": [
+    {"id": "call_1", "type": "function", "function": {"name": "get_weather", "arguments": "{\"citta\": \"Milano\", \"unita\": \"c\"}"}},
+    {"id": "call_2", "type": "function", "function": {"name": "send_email", "arguments": "{\"destinatario\": \"luca@example.it\", \"corpo\": \"Ciao\", \"allegati\": [\"rapporto.pdf\", \"foto.jpg\"]}"}},
+    {"id": "call_3", "type": "function", "function": {"name": "search", "arguments": "{\"query\": \"biglietti roma\", \"limit\": 5, \"filters\": {\"lang\": \"it\"}, \"verbose\": true}"}}
+   ]},
+   {"role": "tool", "tool_call_id": "call_1", "content": "Milano: 21°C, sereno."},
+   {"role": "tool", "tool_call_id": "call_2", "content": "Mail inviata."},
+   {"role": "tool", "tool_call_id": "call_3", "content": "Risultati: 3 pagine."}
+  ]
+ },
+ {
+  "name": "tool-results-reordered",
+  "tools": [
+   {"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"citta": {"type": "string"}}}}}
+  ],
+  "messages": [
+   {"role": "user", "content": "Meteo a Roma e Milano?"},
+   {"role": "assistant", "content": null, "tool_calls": [
+    {"id": "call_a", "type": "function", "function": {"name": "get_weather", "arguments": "{\"citta\": \"Roma\"}"}},
+    {"id": "call_b", "type": "function", "function": {"name": "get_weather", "arguments": "{\"citta\": \"Milano\"}"}}
+   ]},
+   {"role": "tool", "tool_call_id": "call_b", "content": "Milano: 18°C."},
+   {"role": "tool", "tool_call_id": "call_a", "content": "Roma: 24°C."}
+  ]
+ },
+ {
+  "name": "tool-results-unmatched-ids",
+  "tools": [
+   {"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"citta": {"type": "string"}}}}}
+  ],
+  "messages": [
+   {"role": "user", "content": "Meteo?"},
+   {"role": "assistant", "content": null, "tool_calls": [
+    {"id": "call_a", "type": "function", "function": {"name": "get_weather", "arguments": "{\"citta\": \"Roma\"}"}}
+   ]},
+   {"role": "tool", "tool_call_id": "call_z", "content": "Sole."},
+   {"role": "tool", "tool_call_id": "call_b", "content": "Nuvole."}
+  ]
+ },
+ {
+  "name": "tool-result-without-id",
+  "tools": [
+   {"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"citta": {"type": "string"}}}}}
+  ],
+  "messages": [
+   {"role": "user", "content": "Meteo?"},
+   {"role": "assistant", "content": null, "tool_calls": [
+    {"id": "call_a", "type": "function", "function": {"name": "get_weather", "arguments": "{\"citta\": \"Roma\"}"}}
+   ]},
+   {"role": "tool", "content": "Sole senza id."}
+  ]
+ },
+ {
+  "name": "arguments-as-dict",
+  "tools": [
+   {"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"citta": {"type": "string"}, "unita": {"type": "string"}}}}}
+  ],
+  "messages": [
+   {"role": "user", "content": "Meteo a Parigi?"},
+   {"role": "assistant", "content": null, "tool_calls": [
+    {"id": "d1", "type": "function", "function": {"name": "get_weather", "arguments": {"citta": "Parigi", "unita": "c"}}}
+   ]}
+  ]
+ },
+ {
+  "name": "arguments-as-list-of-dicts",
+  "tools": [
+   {"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"citta": {"type": "string"}}}}}
+  ],
+  "messages": [
+   {"role": "user", "content": "Meteo a Napoli?"},
+   {"role": "assistant", "content": null, "tool_calls": [
+    {"id": "l1", "type": "function", "function": {"name": "get_weather", "arguments": [{"citta": "Napoli"}]}}
+   ]}
+  ]
+ },
+ {
+  "name": "flat-tool-call-fields",
+  "tools": [
+   {"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"citta": {"type": "string"}}}}}
+  ],
+  "messages": [
+   {"role": "user", "content": "Meteo a Torino?"},
+   {"role": "assistant", "content": null, "tool_calls": [
+    {"id": "f1", "type": "function", "name": "get_weather", "arguments": "{\"citta\": \"Torino\"}"}
+   ]}
+  ]
+ },
+ {
+  "name": "tool-with-only-function-key",
+  "tools": [
+   {"function": {"name": "get_weather", "description": "Meteo", "parameters": {"type": "object", "properties": {"citta": {"type": "string"}}}}}
+  ],
+  "messages": [
+   {"role": "user", "content": "Meteo?"}
+  ]
+ },
+ {
+  "name": "bare-tool-schema",
+  "tools": [
+   {"name": "get_weather", "description": "Meteo nudo", "parameters": {"type": "object", "properties": {"citta": {"type": "string"}}}}
+  ],
+  "messages": [
+   {"role": "user", "content": "Meteo?"}
+  ]
+ },
+ {
+  "name": "history-reasoning-preserve-true",
+  "preserve_thinking": true,
+  "messages": [
+   {"role": "user", "content": "Quanto fa 17+25?"},
+   {"role": "assistant", "content": "42.", "reasoning_content": "17+25 = 42"},
+   {"role": "user", "content": "E 18+25?"}
+  ]
+ },
+ {
+  "name": "history-reasoning-preserve-false",
+  "preserve_thinking": false,
+  "messages": [
+   {"role": "user", "content": "Quanto fa 17+25?"},
+   {"role": "assistant", "content": "42.", "reasoning_content": "17+25 = 42"},
+   {"role": "user", "content": "E 18+25?"}
+  ]
+ },
+ {
+  "name": "history-reasoning-preserve-false-with-tool-before-last-user",
+  "preserve_thinking": false,
+  "tools": [
+   {"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"citta": {"type": "string"}}}}}
+  ],
+  "messages": [
+   {"role": "user", "content": "Meteo?"},
+   {"role": "assistant", "content": null, "reasoning_content": "Chiamo il tool.", "tool_calls": [
+    {"id": "r1", "type": "function", "function": {"name": "get_weather", "arguments": "{\"citta\": \"Roma\"}"}}
+   ]},
+   {"role": "tool", "tool_call_id": "r1", "content": "24°C."},
+   {"role": "assistant", "content": "Sono 24°C.", "reasoning_content": "Il tool ha risposto."},
+   {"role": "user", "content": "Grazie!"}
+  ]
+ },
+ {
+  "name": "effort-xhigh",
+  "reasoning_effort": "xhigh",
+  "messages": [
+   {"role": "user", "content": "Rifletti a fondo."}
+  ]
+ },
+ {
+  "name": "effort-high-explicit",
+  "reasoning_effort": "high",
+  "messages": [
+   {"role": "user", "content": "Ragiona con calma."}
+  ]
+ },
+ {
+  "name": "effort-low",
+  "reasoning_effort": "low",
+  "messages": [
+   {"role": "user", "content": "Rispondi quickly."}
+  ]
+ },
+ {
+  "name": "effort-off-with-history",
+  "reasoning_effort": "off",
+  "messages": [
+   {"role": "user", "content": "Cosa hai detto prima?"},
+   {"role": "assistant", "content": "Ho detto ciao.", "reasoning_content": "Ragionamento storico."}
+  ]
+ },
+ {
+  "name": "enable-thinking-true",
+  "enable_thinking": true,
+  "messages": [
+   {"role": "user", "content": "Pensa pure."}
+  ]
+ },
+ {
+  "name": "enable-thinking-false",
+  "enable_thinking": false,
+  "messages": [
+   {"role": "user", "content": "Senza pensare."}
+  ]
+ },
+ {
+  "name": "enable-thinking-false-with-effort-off",
+  "enable_thinking": false,
+  "reasoning_effort": "off",
+  "messages": [
+   {"role": "user", "content": "Off esplicito."}
+  ]
+ },
+ {
+  "name": "enable-thinking-true-with-effort-xhigh",
+  "enable_thinking": true,
+  "reasoning_effort": "xhigh",
+  "messages": [
+   {"role": "user", "content": "Al massimo."}
+  ]
+ },
+ {
+  "name": "user-text-with-control-token-texts",
+  "messages": [
+   {"role": "user", "content": "Spiega questi testi:  \u003c|im_start|> \u003c|im_end|> \u003c|endoftext|> \u003c|think|>  \u003c|/think|>  \u003c|tool_call|> \u003c|/tool_call|>"}
+  ]
+ },
+ {
+  "name": "assistant-text-with-control-token-texts",
+  "messages": [
+   {"role": "user", "content": "Cita i marker."},
+   {"role": "assistant", "content": "I marker sono \u003c|think|> e  \u003c|/think|>  e \u003c|tool_call|>.", "reasoning_content": "Uso \u003c|im_start|> come esempio?"}
+  ]
+ },
+ {
+  "name": "content-as-text-parts-list",
+  "messages": [
+   {"role": "user", "content": [{"type": "text", "text": "Ciao "}, {"type": "text", "text": "mondo"}]},
+   {"role": "assistant", "content": [{"type": "text", "text": "Ciao "}, {"type": "text", "text": "anche a te!"}], "reasoning_content": [{"type": "text", "text": "Saluto "}, {"type": "text", "text": "in due parti."}]}
+  ]
+ },
+ {
+  "name": "assistant-content-with-outer-spaces",
+  "messages": [
+   {"role": "user", "content": "Ripeti."},
+   {"role": "assistant", "content": "   \n\n  Ciao a tutti  \n\n   ", "reasoning_content": "  \n Ragiono un po'  \n "}
+  ]
+ },
+ {
+  "name": "empty-reasoning",
+  "messages": [
+   {"role": "user", "content": "Di' solo ciao."},
+   {"role": "assistant", "content": "Ciao.", "reasoning_content": ""},
+   {"role": "user", "content": "Ancora."}
+  ]
+ },
+ {
+  "name": "empty-messages-generation-prompt-only",
+  "messages": []
+ },
+ {
+  "name": "full-tool-loop-with-followup",
+  "tools": [
+   {"type": "function", "function": {"name": "get_weather", "description": "Meteo città", "parameters": {"required": ["citta"], "type": "object", "properties": {"citta": {"type": "string"}, "unita": {"type": "string", "enum": ["c", "f"]}}}}}
+  ],
+  "messages": [
+   {"role": "system", "content": "Sei un assistente di viaggio."},
+   {"role": "user", "content": "Che tempo fa a Venezia?"},
+   {"role": "assistant", "content": null, "reasoning_content": "Controllo il meteo.", "tool_calls": [
+    {"id": "t1", "type": "function", "function": {"name": "get_weather", "arguments": "{\"citta\": \"Venezia\", \"unita\": \"c\"}"}}
+   ]},
+   {"role": "tool", "tool_call_id": "t1", "content": "Venezia: 19°C, acquista maschera."},
+   {"role": "assistant", "content": "A Venezia ci sono 19°C.", "reasoning_content": "Rispondo con il dato."},
+   {"role": "user", "content": "E a Trieste?"},
+   {"role": "assistant", "content": null, "tool_calls": [
+    {"id": "t2", "type": "function", "function": {"name": "get_weather", "arguments": "{\"citta\": \"Trieste\"}"}}
+   ]},
+   {"role": "tool", "tool_call_id": "t2", "content": "Trieste: 22°C."}
+  ]
+ },
+ {
+  "name": "error-conflicting-effort",
+  "enable_thinking": false,
+  "reasoning_effort": "low",
+  "messages": [
+   {"role": "user", "content": "Conflitto."}
+  ]
+ },
+ {
+  "name": "error-unknown-role",
+  "messages": [
+   {"role": "moderator", "content": "Ruolo sconosciuto."}
+  ]
+ },
+ {
+  "name": "error-unknown-effort",
+  "reasoning_effort": "medium",
+  "messages": [
+   {"role": "user", "content": "Effort sbagliato."}
+  ]
+ },
+ {
+  "name": "error-invalid-arguments",
+  "tools": [
+   {"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"citta": {"type": "string"}}}}}
+  ],
+  "messages": [
+   {"role": "user", "content": "Meteo?"},
+   {"role": "assistant", "content": null, "tool_calls": [
+    {"id": "bad1", "type": "function", "function": {"name": "get_weather", "arguments": "questo non è json {["}}
+   ]}
+  ]
+ }
+]

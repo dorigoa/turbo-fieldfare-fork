@@ -1,3 +1,4 @@
+import Foundation
 import TurboFieldfare
 
 public struct Args: Equatable, Sendable {
@@ -31,6 +32,11 @@ public struct Args: Equatable, Sendable {
     /// existed. Mutually exclusive with `noThinking`: a depth for a turn that
     /// does no reasoning is refused rather than silently dropped.
     public var reasoningDepth: ReasoningDepth?
+    /// Qwen4 only (S25, D11): the native reasoning effort of the chat
+    /// template. nil leaves the decision to the format's reference mapping
+    /// (default `high`); `--no-thinking` means `.off`. The parser refuses the
+    /// flag for the other families, so no run outside Qwen4 ever reads it.
+    public var reasoningEffort: Qwen4ReasoningEffort?
     public var quiet: Bool
     public var expertCacheSlots: Int
     public var expertCachePolicy: RuntimeExpertCachePolicy
@@ -62,6 +68,7 @@ public struct Args: Equatable, Sendable {
                 stops: [String] = [],
                 noThinking: Bool = false,
                 reasoningDepth: ReasoningDepth? = nil,
+                reasoningEffort: Qwen4ReasoningEffort? = nil,
                 quiet: Bool = false,
                 expertCacheSlots: Int = RuntimeConfiguration.production.expertCacheSlots,
                 expertCachePolicy: RuntimeExpertCachePolicy = RuntimeConfiguration.production.expertCachePolicy,
@@ -90,6 +97,7 @@ public struct Args: Equatable, Sendable {
         self.stops = stops
         self.noThinking = noThinking
         self.reasoningDepth = reasoningDepth
+        self.reasoningEffort = reasoningEffort
         self.quiet = quiet
         self.expertCacheSlots = expertCacheSlots
         self.expertCachePolicy = expertCachePolicy
@@ -163,7 +171,8 @@ extension Args {
 
     options:
       --max-new <int>            Generated-token limit (default 1024).
-      --max-context <int>        Context limit in tokens (default 8192, max 262144).
+      --max-context <int>        Context limit in tokens (default 8192; the ceiling
+                                 is the model family's: 262144, or 1048576 for Qwen4).
       --temperature <float>      Sampling temperature (Gemma 0.2, Qwen 1.0; 0 = greedy).
       --top-k <int>              Top-k truncation, 1...256 (Gemma 64, Qwen 20; 0 = off).
       --top-p <float>            Nucleus truncation (default 0.95 for both families).
@@ -173,6 +182,7 @@ extension Args {
       --no-thinking              Qwen only: start the turn after an empty think
                                  block, so the model answers without reasoning
                                  (default: reasoning on, streamed to stderr).
+                                 On Qwen4 it means --reasoning-effort off.
       --reasoning-depth <level>  Qwen only: how deeply to reason before answering:
                                  low (\(ReasoningDepth.low.budgetTokens) tokens), medium (\(ReasoningDepth.medium.budgetTokens)) or high (\(ReasoningDepth.high.budgetTokens)).
                                  When the budget runs out the runtime closes the
@@ -180,7 +190,15 @@ extension Args {
                                  unbounded, which on this checkpoint can spend
                                  the whole --max-new reasoning and answer
                                  nothing. Rejected together with --no-thinking
-                                 (reasoning off has no depth to bound).
+                                 (reasoning off has no depth to bound) or with
+                                 --reasoning-effort. Qwen4 refuses this flag
+      --reasoning-effort <effort>
+                                 Qwen4 only: the native reasoning effort of the
+                                 chat template: off, low, high or xhigh
+                                 (default: the template's own, high). With
+                                 --no-thinking it means off. Rejected together
+                                 with --reasoning-depth. The other families
+                                 refuse this flag.
       --quiet                    Suppress the footer: a variant line
                                  (variant=4-bit or variant=8-bit, plus the
                                  model family) and the timing line.
@@ -259,6 +277,7 @@ extension Args {
         var stops: [String] = []
         var noThinking = false
         var reasoningDepth: ReasoningDepth?
+        var reasoningEffort: Qwen4ReasoningEffort?
         var quiet = false
         let runtimeDefaults = RuntimeConfiguration.production
         var expertCacheSlots = runtimeDefaults.expertCacheSlots
@@ -307,10 +326,9 @@ extension Args {
                 guard let parsed = Int(value), parsed > 0 else {
                     throw ArgsError.invalidValue(flag: flag, value: value)
                 }
-                let ceiling = ArchConfig.gemma4_26B_A4B.maxPositionEmbeddings
-                guard parsed <= ceiling else {
-                    throw ArgsError.contextExceedsModel(requested: parsed, maximum: ceiling)
-                }
+                // The ceiling is checked after the loop: it is the model
+                // family's (D13), and the family is named by the manifest the
+                // `--model` path leads to.
                 maxContext = parsed
             case "--temperature":
                 let value = try takeValue(argv, &index, flag: flag)
@@ -356,6 +374,15 @@ extension Args {
                     throw ArgsError.invalidValue(flag: flag, value: value)
                 }
                 reasoningDepth = parsed
+            case "--reasoning-effort":
+                let value = try takeValue(argv, &index, flag: flag)
+                // Unknown names get the flag's own invalid-value complaint;
+                // the family gate below refuses the flag where it does not
+                // belong.
+                guard let parsed = Qwen4ReasoningEffort(rawValue: value) else {
+                    throw ArgsError.invalidValue(flag: flag, value: value)
+                }
+                reasoningEffort = parsed
             case "--expert-cache-slots":
                 let value = try takeValue(argv, &index, flag: flag)
                 guard let parsed = Int(value),
@@ -409,6 +436,17 @@ extension Args {
         }
 
         guard let model else { throw ArgsError.requiredMissing("--model") }
+        // The ceiling is the checkpoint's, and it is the family's own (D13):
+        // Gemma and Qwen3.6 answer 262,144, Qwen4 answers 1,048,576. The
+        // manifest names the family; a directory that cannot answer it is
+        // measured against the Gemma ceiling every model was refused above
+        // before Qwen4 existed, and the load would fail on that same manifest
+        // with its precise reason.
+        let ceiling = ContextAdmission.maxPositionCeiling(
+            modelDirectory: URL(fileURLWithPath: model))
+        guard maxContext <= ceiling else {
+            throw ArgsError.contextExceedsModel(requested: maxContext, maximum: ceiling)
+        }
         if prompt != nil && messagesFile != nil {
             throw ArgsError.mutuallyExclusive("--prompt", "--messages-file")
         }
@@ -427,6 +465,14 @@ extension Args {
         // believing a control they passed took effect.
         if noThinking, reasoningDepth != nil {
             throw ArgsError.mutuallyExclusive("--no-thinking", "--reasoning-depth")
+        }
+        // A native effort and a token depth bound the same reasoning by
+        // two measures that cannot be reconciled: refused together.
+        // `--reasoning-effort off` and `--no-thinking` ask the same thing
+        // (D11), so passing both is redundant but not contradictory; the run
+        // uses `.off` either way.
+        if reasoningEffort != nil, reasoningDepth != nil {
+            throw ArgsError.mutuallyExclusive("--reasoning-effort", "--reasoning-depth")
         }
         let minimumSlots = RuntimeConfiguration.minimumExpertCacheSlotsForChunkedPrefill
         if !images.isEmpty, expertCacheSlots < minimumSlots {
@@ -449,6 +495,37 @@ extension Args {
                 flag: "--top-p",
                 value: "\(topP) requires --top-k between 1 and 256")
         }
+        // The reasoning flags belong to a family before any model load:
+        // the manifest is a few kilobytes and names the family (S25, D11).
+        // `--reasoning-effort` is Qwen4-only and `--reasoning-depth` is
+        // Qwen3.6-only, so passing either to another family is a clear
+        // error, never a silently ignored knob. A model directory that
+        // cannot be read answers the Gemma family here, the same fallback
+        // the ceiling check above uses; the load refuses it with its own
+        // precise reason.
+        let modelFamily: ModelFamily = {
+            guard let manifest = try? ManifestReader.load(
+                    directoryURL: URL(fileURLWithPath: model),
+                    expecting: .gemma4_26B_A4B),
+                  let name = manifest.modelFamily else {
+                // An absent or unreadable manifest answers Gemma, the same
+                // fallback the ceiling check above uses.
+                return .gemma4
+            }
+            return ModelFamily(rawValue: name) ?? .gemma4
+        }()
+        if reasoningEffort != nil, modelFamily != .qwen4Moe {
+            throw ArgsError.invalidValue(
+                flag: "--reasoning-effort",
+                value: "the model at \(model) is not Qwen4 "
+                    + "(family \(modelFamily.rawValue)); this flag is Qwen4-only")
+        }
+        if reasoningDepth != nil, modelFamily != .qwen35Moe {
+            throw ArgsError.invalidValue(
+                flag: "--reasoning-depth",
+                value: "the model at \(model) is not Qwen3.6 "
+                    + "(family \(modelFamily.rawValue)); this flag is Qwen-only")
+        }
         let arguments = Args(model: model,
                              prompt: prompt,
                              chatPrompt: chatPrompt,
@@ -469,6 +546,7 @@ extension Args {
                              stops: stops,
                              noThinking: noThinking,
                              reasoningDepth: reasoningDepth,
+                             reasoningEffort: reasoningEffort,
                              quiet: quiet,
                              expertCacheSlots: expertCacheSlots,
                              expertCachePolicy: expertCachePolicy,

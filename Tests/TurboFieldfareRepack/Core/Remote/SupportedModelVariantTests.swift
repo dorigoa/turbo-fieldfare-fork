@@ -86,6 +86,35 @@ import TurboFieldfareFormat
         #expect(variant.recommendedMinimumHostMemoryBytes == 16 << 30)
     }
 
+    /// Pinned from the checkpoint table (3.1) and D9; `installedBytes` is the
+    /// S8 measurement of the real install, the download figure stays the
+    /// plan's because S4 allows no dry run download.
+    @Test func qwen4VariantIsPinnedWithTheCheckpointValues() {
+        let variant = SupportedModelVariant.qwen4
+        #expect(variant.displayName == "Qwen4 35B-A3B (4-bit)")
+        #expect(variant.shortLabel == "Qwen4")
+        #expect(variant.repoID == "mlx-community/Qwen4-35B-A3B-4bit-text")
+        #expect(variant.revision == "a273992c21ffb7ce7fdfd67c360a6497d5bb364f")
+        #expect(variant.sourceIndexSHA256
+                == "189aef351de2337359ca5f46db86de309162ced960caa1d306a557ce14d20ac2")
+        #expect(variant.approximateDownloadBytes == 31_285_901_954)
+        #expect(variant.installedBytes == 31_297_500_000)
+        // The S8 install measured 31,297,414,638 manifest file bytes:
+        // residents, 40 expert files, both layout.json files, the 16 n-gram
+        // heads and the tokenizer files. The gap to `installedBytes` covers
+        // manifest.json and verified-install.json (about 23 KB).
+        let manifestFileBytes: UInt64 = 1_621_974_272
+            + 40 * 452_984_832 + 22_493_846
+            + 11_520_222_192 + 758 + 13_330_290
+        #expect(manifestFileBytes == 31_297_414_638)
+        #expect(variant.installedBytes >= manifestFileBytes + 16_384)
+        #expect(variant.installedBytes - manifestFileBytes < 100_000)
+        #expect(variant.defaultDirectoryName == "qwen4.gturbo")
+        #expect(variant.recommendedMinimumHostMemoryBytes == 16 << 30)
+        #expect(variant.family == .qwen4Moe)
+        #expect(variant.visionCompanionSource == nil)
+    }
+
     @Test func qwen36IsFoundByEveryIdentityItLeavesBehind() {
         let variant = SupportedModelVariant.qwen36
         #expect(SupportedModelVariant.variant(forSourceIndexSHA256: variant.sourceIndexSHA256)
@@ -103,8 +132,9 @@ import TurboFieldfareFormat
         #expect(SupportedModelVariant.int4.family == nil)
         #expect(SupportedModelVariant.int8.family == nil)
         #expect(SupportedModelVariant.qwen36.family == .qwen35Moe)
+        #expect(SupportedModelVariant.qwen4.family == .qwen4Moe)
         #expect(SupportedModelVariant.gemma4Variants == [.int4, .int8])
-        #expect(SupportedModelVariant.allCases.count == 3)
+        #expect(SupportedModelVariant.allCases.count == 4)
     }
 
     @Test func variantsAreFoundByEveryIdentityTheyLeaveBehind() {

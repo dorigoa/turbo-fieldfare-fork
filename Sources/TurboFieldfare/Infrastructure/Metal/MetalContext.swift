@@ -154,6 +154,21 @@ public final class MetalContext: @unchecked Sendable {
         "qwen_deltanet",
         "qwen_attention",
         "qwen_moe",
+        // Qwen4 modules (plan D4). Appended last: they define only their
+        // own `qwen4_`-prefixed kernels and share no helpers.
+        "qwen4_hyper",
+        "qwen4_norms",
+        // After qwen4_norms: qwen4_rope defines the qwen4_rope_cossin helper
+        // the future qwen4_indexer module (S17) calls.
+        "qwen4_rope",
+        // S16: the PLE block kernels; self-contained `qwen4_ple_` helpers.
+        "qwen4_ple",
+        // S17: the QSA indexer; calls the qwen4_rope_cossin helper, so it
+        // must stay after qwen4_rope.
+        "qwen4_indexer",
+        // S18: the sparse attention; self-contained, and it reuses the
+        // qwen_attention_combine pipeline by name from the Qwen module.
+        "qwen4_attention",
     ]
 
     /// Bundle locations for runtime shader modules.
@@ -182,6 +197,12 @@ public final class MetalContext: @unchecked Sendable {
         "qwen_deltanet": "Metal/Qwen",
         "qwen_attention": "Metal/Qwen",
         "qwen_moe": "Metal/Qwen",
+        "qwen4_hyper": "Metal/Qwen4",
+        "qwen4_norms": "Metal/Qwen4",
+        "qwen4_rope": "Metal/Qwen4",
+        "qwen4_ple": "Metal/Qwen4",
+        "qwen4_indexer": "Metal/Qwen4",
+        "qwen4_attention": "Metal/Qwen4",
     ]
 
     private static func shaderURL(module: String) -> URL? {

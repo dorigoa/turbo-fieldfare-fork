@@ -54,6 +54,34 @@ import TurboFieldfare
         #expect(back.selectedModelPathInt8 == eightBit.path)
     }
 
+    /// S27: Qwen4 is selectable like every other variant — switching moves to
+    /// its own `qwen4.gturbo` directory, offers its own download, and saves
+    /// under its own location key without touching the others.
+    @MainActor @Test func switchingToQwen4MovesTheLocationAndSavesItsOwnKey() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fourBit = root.appendingPathComponent("gemma4.gturbo", isDirectory: true)
+        _ = try makeCompleteModelInstall("switch-qwen4", at: fourBit)
+        let model = makeModel(root: root, client: MockLifecycleInferenceClient(),
+                              host: thirtyTwoGigabyteHost)
+        try #require(model.modelVariant == .int4)
+
+        await model.setModelVariant(.qwen4)
+
+        let qwen4 = root.appendingPathComponent("qwen4.gturbo", isDirectory: true)
+        #expect(model.modelVariant == .qwen4)
+        #expect(model.modelPathText == qwen4.path)
+        #expect(model.installDescriptor == .descriptor(for: .qwen4))
+        #expect(model.installationStatus == .missing)
+        #expect(model.canInstallModel, "the Qwen4 download must be offered")
+        let saved = try #require(try MacAppSettingsFileStore.load(at: AppDataLocation.settingsURL(in: root)))
+        #expect(saved.modelVariant == .qwen4)
+        #expect(saved.selectedModelPathQwen4 == qwen4.path)
+        #expect(saved.selectedModelPath == fourBit.path, "the legacy key must keep naming the 4-bit model")
+        #expect(saved.selectedModelPathInt8 == nil)
+        #expect(saved.selectedModelPathQwen36 == nil)
+    }
+
     /// Loading goes to the chosen variant's directory; that the decode service
     /// then sizes it from the manifest is `DecodeLoadAdmissionTests`.
     @MainActor @Test func anInstalledEightBitModelLoadsFromItsOwnDirectory() async throws {
@@ -394,6 +422,58 @@ import TurboFieldfare
         #expect(AppModel.contextOptionsNote(hostMemoryBytes: sixteenGigabyteHost, expertCacheSlots: 32) == nil)
     }
 
+    /// S27, D13: 512K and 1M are Qwen4's rows. On a Mac that backs 512K but
+    /// not 1M the 1M row stays in the menu — disabled, with the admission's
+    /// own reason — and the other families never see either row.
+    @MainActor @Test func theLongContextRowsFollowTheQwen4Picker() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try MacAppSettingsFileStore.save(MacAppSettings(modelVariant: .qwen4),
+                                         at: AppDataLocation.settingsURL(in: root))
+        let model = makeModel(root: root, client: MockLifecycleInferenceClient(), host: sixteenGigabyteHost)
+        // 16 GB backs 512K (needs 16,508,780,544) but not 1M (27,581,743,104).
+        let rows = model.contextMenuRows
+        #expect(rows.contains { $0.option == .fiveHundredTwelveK && $0.isEnabled && $0.reason == nil })
+        let disabled = try #require(rows.first { $0.option == .oneMillion })
+        #expect(!disabled.isEnabled)
+        #expect(disabled.reason?.contains("1,048,576") == true)
+        #expect(disabled.reason == AppContextLengthOption.oneMillion.needDescription(
+            hostMemoryBytes: sixteenGigabyteHost,
+            footprint: .qwen4Provisional,
+            config: ArchConfig.qwen4_35B_A3B))
+        // The caption carries the same reason, so it reads without hovering.
+        #expect(model.contextOptionsNote?.contains("1,048,576") == true)
+
+        await model.setModelVariant(.int4)
+        #expect(!model.contextMenuRows.contains { $0.option.isLongContextRung })
+        #expect(model.contextOptionsNote == nil, "a Gemma caption grew a sentence about Qwen4's rungs")
+    }
+
+    /// On a Mac that backs the whole ladder, Qwen4's menu ends at 1M with
+    /// every row enabled; a 1M choice saved under Qwen4 does not survive the
+    /// switch to a family whose checkpoint stops at 256K (D13), and the clamp
+    /// says the ceiling bound it, not memory.
+    @MainActor @Test func theSavedMillionContextFollowsTheCeilingAcrossVariants() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try MacAppSettingsFileStore.save(MacAppSettings(contextTokens: 1_048_576, modelVariant: .qwen4),
+                                         at: AppDataLocation.settingsURL(in: root))
+        let model = makeModel(root: root, client: MockLifecycleInferenceClient(), host: thirtyTwoGigabyteHost)
+        // 32 GB backs 1M for Qwen4 (needs 27,581,743,104).
+        #expect(model.maxContextTokens == 1_048_576)
+        #expect(model.contextClampNotice == nil)
+        let last = try #require(model.contextMenuRows.last)
+        #expect(last.option == .oneMillion)
+        #expect(last.isEnabled)
+
+        await model.setModelVariant(.int4)
+        #expect(model.maxContextTokens == 262_144)
+        let notice = try #require(model.contextClampNotice)
+        #expect(notice.contains("1,048,576"))
+        #expect(notice.contains("262,144"))
+        #expect(notice.contains("256K"))
+    }
+
     /// S24, U4: the Qwen variant opens on its family's sampling, and the
     /// Gemma variants keep theirs — the same sliders, two sets of values.
     @MainActor @Test func theQwenVariantOpensWithItsFamilySampling() async throws {
@@ -415,6 +495,27 @@ import TurboFieldfare
         await model.setModelVariant(.qwen36)
         #expect(model.temperature == 1.0)
         #expect(model.topK == 20)
+    }
+
+    /// S27, U4: Qwen4 opens on its own family's defaults — the same figures
+    /// Qwen3.6 has carried, per the checkpoint's `generation_config.json` —
+    /// and a change made on Qwen4 stays with it, under its own keys.
+    @MainActor @Test func theQwen4VariantOpensWithItsFamilySampling() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try MacAppSettingsFileStore.save(MacAppSettings(modelVariant: .qwen4),
+                                         at: AppDataLocation.settingsURL(in: root))
+        let model = makeModel(root: root, client: MockLifecycleInferenceClient(), host: sixteenGigabyteHost)
+        #expect(model.modelVariant == .qwen4)
+        #expect(model.temperature == 1.0)
+        #expect(model.topK == 20)
+        #expect(model.topP == 0.95)
+
+        model.temperature = 0.7
+        await model.setModelVariant(.int4)
+        #expect(model.temperature == 0.2)
+        await model.setModelVariant(.qwen4)
+        #expect(model.temperature == 0.7, "the Qwen4 edit was lost over the switch")
     }
 
     /// A sampling the user changed stays with the family it was changed on,

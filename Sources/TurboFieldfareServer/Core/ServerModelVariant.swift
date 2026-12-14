@@ -47,6 +47,7 @@ public struct ServerModelVariant: Equatable, Sendable {
         switch profile {
         case .affine4: return Self.legacyAPIModelID
         case .affine8: return manifestModelID
+        case .qwen4Affine4: return manifestModelID
         }
     }
 
@@ -72,9 +73,10 @@ public struct ServerModelVariant: Equatable, Sendable {
 
     /// Mirrors `Model.family`: an absent `modelFamily` means Gemma, and the
     /// manifest codec has already rejected any family string this build does
-    /// not know, so the only other value is the Qwen one.
+    /// not know, so every known name maps to its family (S26: Qwen4 as well
+    /// as Qwen3.6).
     private static func family(of manifest: Manifest) -> ModelFamily {
         guard let name = manifest.modelFamily else { return .gemma4 }
-        return ModelFamily(rawValue: name) == .qwen35Moe ? .qwen35Moe : .gemma4
+        return ModelFamily(rawValue: name) ?? .gemma4
     }
 }

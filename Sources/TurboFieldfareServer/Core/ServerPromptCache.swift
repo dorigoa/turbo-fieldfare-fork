@@ -12,9 +12,12 @@ public enum ServerPromptCacheMode: String, Sendable, Equatable {
 /// both methods with these exact signatures and conforms directly; Qwen's
 /// carries an extra `enableThinking` on each, which the caller pins to the
 /// incoming request (D11) - the cached turns are never re-rendered, only
-/// the continuation's generation prompt follows the new setting.
+/// the continuation's generation prompt follows the new setting. Qwen4's
+/// (S26) pins the native effort and `preserve_thinking` the same way; its
+/// text encoder can throw on options that never reach it, so the requirement
+/// is throwing and the cache turns a failure into a diagnosable miss.
 protocol ServerPromptContinuationBridge: Sendable {
-    func encodeTextContinuation(userContent: String) -> [Int32]
+    func encodeTextContinuation(userContent: String) throws -> [Int32]
     func encodeToolResultContinuation(
         cachedMessages: [GFTokenizer.Message],
         assistant: GFTokenizer.Message,
@@ -46,6 +49,44 @@ struct QwenPromptCacheBridge: ServerPromptContinuationBridge {
             incomingMessages: incomingMessages,
             tools: tools,
             enableThinking: enableThinking)
+    }
+}
+
+/// Qwen4's cache bridge (S26, step 5): the counterpart of
+/// `QwenPromptCacheBridge` on `Qwen4ChatFormat`. The options pin the
+/// incoming request's native effort and `preserve_thinking` (D11), so a
+/// resumed continuation opens the generation prompt the caller asked for;
+/// the messages convert through the same shapes the request render uses
+/// (`ServerQwen4Chat`), which keeps the continuation on the cached prefix's
+/// exact token stream.
+struct Qwen4PromptCacheBridge: ServerPromptContinuationBridge {
+    let tokenizer: Qwen4Tokenizer
+    let reasoningEffort: Qwen4ReasoningEffort
+    let preserveThinking: Bool
+
+    private var options: Qwen4ChatOptions {
+        Qwen4ChatOptions(enableThinking: nil,
+                         reasoningEffort: reasoningEffort,
+                         preserveThinking: preserveThinking)
+    }
+
+    func encodeTextContinuation(userContent: String) throws -> [Int32] {
+        try Qwen4ChatFormat(tokenizer: tokenizer).encodeTextContinuation(
+            userContent: userContent, options: options)
+    }
+
+    func encodeToolResultContinuation(
+        cachedMessages: [GFTokenizer.Message],
+        assistant: GFTokenizer.Message,
+        incomingMessages: [GFTokenizer.Message],
+        tools: [GFTokenizer.FunctionDefinition]
+    ) throws -> [Int32] {
+        try Qwen4ChatFormat(tokenizer: tokenizer).encodeToolResultContinuation(
+            cachedMessages: try ServerQwen4Chat.messages(cachedMessages),
+            assistant: try ServerQwen4Chat.message(assistant),
+            incomingMessages: try ServerQwen4Chat.messages(incomingMessages),
+            tools: tools.map(ServerQwen4Chat.toolSpec),
+            options: options)
     }
 }
 
@@ -311,7 +352,15 @@ struct ServerPromptCache: Sendable {
                 || entry.assistantTurn.rawStopReason == .maxTokens else {
             return .miss(.unsupportedContinuation)
         }
-        var bridgeIDs = bridge.encodeTextContinuation(userContent: content)
+        // Not `try?` discarded: as on the tool path, a bridge that fails to
+        // render is a distinct and diagnosable condition, not the same as a
+        // history that simply diverged.
+        var bridgeIDs: [Int32]
+        do {
+            bridgeIDs = try bridge.encodeTextContinuation(userContent: content)
+        } catch {
+            return .miss(.bridgeRenderFailed)
+        }
         if entry.assistantTurn.rawStopReason == .maxTokens {
             bridgeIDs = entry.uncommittedBoundaryTokenIDs + bridgeIDs
         } else if bridgeIDs.first != entry.uncommittedBoundaryTokenIDs.first {
@@ -340,7 +389,11 @@ struct ServerPromptCache: Sendable {
         let closesToolTurn: Bool
         switch family {
         case .gemma4: closesToolTurn = entry.assistantTurn.rawStopReason == .toolCalls
-        case .qwen35Moe: closesToolTurn = entry.assistantTurn.rawStopReason == .endOfTurn
+        case .qwen35Moe, .qwen4Moe:
+            // S26: Qwen4 closes its turns on `im_end` like Qwen3.6 — no
+            // tool-result wait token — so both Qwen families accept the
+            // same closure here.
+            closesToolTurn = entry.assistantTurn.rawStopReason == .endOfTurn
         }
         guard closesToolTurn,
               continuation.count == calls.count,

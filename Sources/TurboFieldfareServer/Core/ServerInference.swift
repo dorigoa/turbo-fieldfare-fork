@@ -48,6 +48,14 @@ enum StructuredOutputFailureKind: String, Equatable, Sendable {
     case orphanToolResponse = "orphan_tool_response"
 }
 
+/// A Qwen4 tool call to a function the request did not declare. The S12
+/// decoder has no tool filter of its own, so the session enforces the
+/// request's `tools` and raises this: the request fails instead of the call
+/// reaching the client, the way the Qwen3.6 decoder's `allowedTools` does.
+struct Qwen4UndeclaredToolCall: Error, Equatable, Sendable {
+    let name: String
+}
+
 enum StructuredOutputFailureCause: String, Equatable, Sendable {
     case malformed
     case unknownTool = "unknown_tool"
@@ -56,6 +64,9 @@ enum StructuredOutputFailureCause: String, Equatable, Sendable {
     case none
 
     static func classify(_ error: Error) -> Self {
+        if error is Qwen4UndeclaredToolCall {
+            return .unknownTool
+        }
         guard let parserError = error as? GemmaToolCallParserError else {
             return .unexpected
         }
@@ -544,6 +555,10 @@ public actor ServerModelSession: ServerInferenceBackend {
     /// `requireGemmaTokenizer`, the family branch picks the tokenizer it needs.
     private let tokenizer: GFTokenizer?
     private let qwenTokenizer: QwenTokenizer?
+    /// Qwen4's tokenizer; nil for every other session (S26). Its paths (the
+    /// `Qwen4ChatFormat` render, the S12 decoder, the cache bridge) go
+    /// through `qwen4ChatTokenizer`, like the other families' accessors.
+    private let qwen4Tokenizer: Qwen4Tokenizer?
     /// The tokenizer the shared completion loop runs on, whichever family.
     /// Both families' tokenizers are Sendable structs; the intersection keeps
     /// the actor able to hand it to the nonisolated completion loop.
@@ -604,36 +619,57 @@ public actor ServerModelSession: ServerInferenceBackend {
         // where the load below reports the precise reason.
         let manifestVariant = try ServerModelVariant.read(modelDirectory: modelDirectory)
         let family = manifestVariant?.family ?? .gemma4
-        // A Qwen pack has no vision companion at all (D12): an explicit
-        // `--vision-pack` for it is a startup mistake, refused with the path.
-        if family == .qwen35Moe, let visionPackURL {
+        // A text-only family (D12: Qwen3.6 and Qwen4) has no vision
+        // companion at all: an explicit `--vision-pack` for one is a
+        // startup mistake, refused with the path.
+        if family.servesTextOnly, let visionPackURL {
             throw ServerModelSessionError.visionUnsupportedForQwen(
                 path: visionPackURL.path)
         }
-        let tokenizerFolder = family == .qwen35Moe
-            ? QwenTokenizer.tokenizerFolder(forModelDirectory: modelDirectory)
-            : GFTokenizer.tokenizerFolder(forModelDirectory: modelDirectory)
+        let tokenizerFolder: URL?
+        switch family {
+        case .gemma4:
+            tokenizerFolder = GFTokenizer.tokenizerFolder(
+                forModelDirectory: modelDirectory)
+        case .qwen35Moe:
+            tokenizerFolder = QwenTokenizer.tokenizerFolder(
+                forModelDirectory: modelDirectory)
+        case .qwen4Moe:
+            tokenizerFolder = Qwen4Tokenizer.tokenizerFolder(
+                forModelDirectory: modelDirectory)
+        }
         guard let tokenizerFolder else {
-            throw family == .qwen35Moe
-                ? QwenTokenizerError.missingTokenizerConfig
-                : GFTokenizerError.missingToolTemplate
+            switch family {
+            case .gemma4: throw GFTokenizerError.missingToolTemplate
+            case .qwen35Moe: throw QwenTokenizerError.missingTokenizerConfig
+            case .qwen4Moe: throw Qwen4TokenizerError.missingTokenizerConfig
+            }
         }
         let templateURL = tokenizerFolder.appendingPathComponent("chat_template.jinja")
-        guard FileManager.default.fileExists(atPath: templateURL.path) else {
-            if family == .qwen35Moe {
-                throw QwenTokenizerError.invalidChatTemplate(
-                    "chat_template.jinja is missing from the tokenizer folder")
+        // Qwen4 renders through `Qwen4ChatFormat`, not through Jinja: the
+        // template file ships with the pack for `/props` and the cache
+        // domain, but a missing one must not stop a text session (S26).
+        if family != .qwen4Moe {
+            guard FileManager.default.fileExists(atPath: templateURL.path) else {
+                if family == .qwen35Moe {
+                    throw QwenTokenizerError.invalidChatTemplate(
+                        "chat_template.jinja is missing from the tokenizer folder")
+                }
+                throw GFTokenizerError.missingToolTemplate
             }
-            throw GFTokenizerError.missingToolTemplate
         }
         let chatTokenizer: any ChatTokenizer & Sendable
-        if family == .qwen35Moe {
-            chatTokenizer = try await QwenTokenizer.load(from: tokenizerFolder)
-        } else {
+        switch family {
+        case .gemma4:
             chatTokenizer = try await GFTokenizer.load(from: tokenizerFolder)
+        case .qwen35Moe:
+            chatTokenizer = try await QwenTokenizer.load(from: tokenizerFolder)
+        case .qwen4Moe:
+            chatTokenizer = try await Qwen4Tokenizer.load(from: tokenizerFolder)
         }
         let tokenizer = chatTokenizer as? GFTokenizer
         let qwenTokenizer = chatTokenizer as? QwenTokenizer
+        let qwen4Tokenizer = chatTokenizer as? Qwen4Tokenizer
         let context = try MetalContext()
         let runtime = runtimeConfiguration
         let model = try Model.load(
@@ -658,7 +694,13 @@ public actor ServerModelSession: ServerInferenceBackend {
             maxContext: maxContext,
             runtimeConfiguration: runtime)
         let scratch = try RawCompletionScratch(context: context, vocab: model.config.vocabSize)
-        let templateDigest = SHA256.hash(data: try Data(contentsOf: templateURL))
+        // Qwen4 does not require the Jinja file (its renderer is
+        // `Qwen4ChatFormat`); when it is absent the digest of the empty
+        // data stands in, still stable for the cache domain.
+        let templateData = family == .qwen4Moe
+            ? ((try? Data(contentsOf: templateURL)) ?? Data())
+            : try Data(contentsOf: templateURL)
+        let templateDigest = SHA256.hash(data: templateData)
             .map { String(format: "%02x", $0) }
             .joined()
         let runtimeIdentity = Self.runtimeIdentityString(runtime: runtime)
@@ -687,7 +729,7 @@ public actor ServerModelSession: ServerInferenceBackend {
         // text-serving load must fail.
         let resolvedVisionPackURL = visionPackURL
             ?? (try? VisionPackLocation.companionURL(forTextModel: modelDirectory))
-        if family == .qwen35Moe {
+        if family.servesTextOnly {
             // D12: no image tower, no companion pack, nothing to probe:
             // Qwen serving is text-only, reported as `missing` by `/health`
             // and `["text"]` by `/v1/models`.
@@ -724,6 +766,7 @@ public actor ServerModelSession: ServerInferenceBackend {
                                   model: model,
                                   tokenizer: tokenizer,
                                   qwenTokenizer: qwenTokenizer,
+                                  qwen4Tokenizer: qwen4Tokenizer,
                                   chatTokenizer: chatTokenizer,
                                   family: modelVariant.family,
                                   runner: runner,
@@ -758,6 +801,7 @@ public actor ServerModelSession: ServerInferenceBackend {
                  model: Model,
                  tokenizer: GFTokenizer?,
                  qwenTokenizer: QwenTokenizer?,
+                 qwen4Tokenizer: Qwen4Tokenizer?,
                  chatTokenizer: any ChatTokenizer & Sendable,
                  family: ModelFamily,
                  runner: any LanguageModelRunner,
@@ -774,6 +818,7 @@ public actor ServerModelSession: ServerInferenceBackend {
         self.model = model
         self.tokenizer = tokenizer
         self.qwenTokenizer = qwenTokenizer
+        self.qwen4Tokenizer = qwen4Tokenizer
         self.chatTokenizer = chatTokenizer
         self.family = family
         self.runner = runner
@@ -814,10 +859,24 @@ public actor ServerModelSession: ServerInferenceBackend {
         }
     }
 
+    /// Qwen4's tokenizer, for the paths that exist only for Qwen4: the
+    /// `Qwen4ChatFormat` render, the S12 decoder, and the cache bridge. Like
+    /// the other accessors, reaching it from another family's path is a bug,
+    /// not a request outcome.
+    private var qwen4ChatTokenizer: Qwen4Tokenizer {
+        get throws {
+            guard let qwen4Tokenizer else {
+                throw ServerModelSessionError.qwenChatUnavailable
+            }
+            return qwen4Tokenizer
+        }
+    }
+
     /// The continuation bridges the prompt cache matches with (S23). Gemma's
     /// tokenizer is its own bridge, as it always was; Qwen's gets an adapter
     /// pinning the incoming request's thinking frame, so a resumed
-    /// continuation opens the generation prompt the caller asked for.
+    /// continuation opens the generation prompt the caller asked for. Qwen4's
+    /// (S26) pins the native effort and `preserve_thinking` the same way.
     private func promptCacheBridge(
         for request: ValidatedChatRequest
     ) throws -> any ServerPromptContinuationBridge {
@@ -825,6 +884,15 @@ public actor ServerModelSession: ServerInferenceBackend {
             return QwenPromptCacheBridge(
                 tokenizer: try qwenChatTokenizer,
                 enableThinking: request.enableThinking)
+        }
+        if family == .qwen4Moe {
+            // The validator always resolves Qwen4's native effort (S26 step
+            // 3); the fallback mirrors `Qwen4ChatOptions.resolvedEffort()`'s
+            // own default and cannot be reached from a validated request.
+            return Qwen4PromptCacheBridge(
+                tokenizer: try qwen4ChatTokenizer,
+                reasoningEffort: request.qwen4ReasoningEffort ?? .high,
+                preserveThinking: request.preserveThinking)
         }
         return try gemmaTokenizer
     }
@@ -839,10 +907,11 @@ public actor ServerModelSession: ServerInferenceBackend {
 
     public func prepare(_ request: ValidatedChatRequest) async throws -> ServerPreparedRequest {
         if !request.imageFiles.isEmpty || request.multimodalMessages != nil {
-            if family == .qwen35Moe {
-                // D12: a Qwen pack has no image tower and no companion pack.
-                // Refused here, before any token or GPU work, fail-closed:
-                // an image is never accepted and then ignored.
+            if family.servesTextOnly {
+                // D12: a text-only family's pack has no image tower and no
+                // companion pack. Refused here, before any token or GPU
+                // work, fail-closed: an image is never accepted and then
+                // ignored.
                 throw ServerRequestError.invalid(
                     message: "image input is not available for this model",
                     param: "messages", code: "image_not_supported")
@@ -1166,6 +1235,29 @@ public actor ServerModelSession: ServerInferenceBackend {
                 allowedTools: Set(request.tools.map(\.name)),
                 insideReasoning: request.enableThinking)
             : nil
+        // Qwen4's decoder is token-ID driven (S12): the generation prompt's
+        // THINK — and the pre-filled /THINK at effort `off` — were emitted
+        // by the prefill, so the decoder is seeded with them and starts in
+        // the state the frame left it in (the CLI's seed, S25). Reasoning
+        // surfaces through `onReasoning`, which the server leaves unset:
+        // like Qwen3.6, there is no channel for it. The decoder has no tool
+        // filter of its own, so the request's declared tools are enforced
+        // in the event handler below: a call to an undeclared tool fails
+        // the request instead of reaching the client, the way Qwen3.6's
+        // `allowedTools` does.
+        let qwen4Decoder: Qwen4AssistantDecoder?
+        if family == .qwen4Moe {
+            let tokenizer = try qwen4ChatTokenizer
+            let decoder = Qwen4AssistantDecoder(tokenizer: tokenizer)
+            _ = try decoder.consume(tokenID: tokenizer.thinkID, delta: "")
+            if request.qwen4ReasoningEffort == .off {
+                _ = try decoder.consume(tokenID: tokenizer.thinkEndID, delta: "")
+            }
+            qwen4Decoder = decoder
+        } else {
+            qwen4Decoder = nil
+        }
+        let declaredToolNames = Set(request.tools.map(\.name))
         var stopMatcher = StreamingStopMatcher(stops: request.generationConfig.stopStrings)
         var content = ""
         var calls: [ParsedToolCall] = []
@@ -1204,6 +1296,18 @@ public actor ServerModelSession: ServerInferenceBackend {
                                 }
                                 if stopMatcher.isStopped { shouldStop = true }
                             case .toolCall(let call):
+                                // The Qwen4 decoder has no tool filter of
+                                // its own: the request's declared tools are
+                                // enforced here, so a call to an undeclared
+                                // tool fails the request instead of reaching
+                                // the client (the Qwen3.6 decoder's
+                                // `allowedTools`, at the session level).
+                                if qwen4Decoder != nil,
+                                   !declaredToolNames.contains(call.name) {
+                                    decodingError = Qwen4UndeclaredToolCall(name: call.name)
+                                    shouldStop = true
+                                    return
+                                }
                                 calls.append(call)
                                 onEvent(.toolCall(call))
                             }
@@ -1219,6 +1323,12 @@ public actor ServerModelSession: ServerInferenceBackend {
                             events = try gemmaDecoder.consume(tokenID: tokenID, delta: delta)
                         } else if let qwenDecoder {
                             events = try qwenDecoder.consume(delta)
+                        } else if let qwen4Decoder {
+                            // No `!delta.isEmpty` guard: the Qwen4 decoder
+                            // is token-ID driven, and a control token
+                            // normally carries an empty delta while still
+                            // changing the state (S25).
+                            events = try qwen4Decoder.consume(tokenID: tokenID, delta: delta)
                         } else {
                             events = delta.isEmpty ? [] : [StructuredAssistantEvent.content(delta)]
                         }
@@ -1235,6 +1345,15 @@ public actor ServerModelSession: ServerInferenceBackend {
                             events = try gemmaDecoder.consumeTail(text)
                         } else if let qwenDecoder {
                             events = text.isEmpty ? [] : try qwenDecoder.consume(text)
+                        } else if let qwen4Decoder {
+                            // The Qwen4 decoder keys its channel state off
+                            // control IDs; the sentinel (no control ID is
+                            // negative) routes the tail by the state in
+                            // effect without touching it (S25).
+                            events = text.isEmpty ? []
+                                : try qwen4Decoder.consume(
+                                    tokenID: ServerQwen4Chat.tailSentinelTokenID,
+                                    delta: text)
                         } else {
                             events = text.isEmpty ? [] : [StructuredAssistantEvent.content(text)]
                         }
@@ -1250,13 +1369,17 @@ public actor ServerModelSession: ServerInferenceBackend {
             cause: StructuredOutputFailureCause
         ) throws -> StructuredOutputFailure {
             // The diagnostics name the boundary tokens of the family that
-            // actually ran: both tokenizers carry the four marker IDs under
-            // the same names, so the field shape is shared and only the
-            // values are the family's own.
+            // actually ran: both Qwen tokenizers carry the tool-call marker
+            // IDs under the same names, so the field shape is shared and
+            // only the values are the family's own. Qwen4 has no
+            // tool-response markers at all: `-1` says so.
             let markers: (start: Int32, end: Int32, response: Int32, responseEnd: Int32)
             if let qwenTokenizer {
                 markers = (qwenTokenizer.toolCallStartID, qwenTokenizer.toolCallEndID,
                            qwenTokenizer.toolResponseID, qwenTokenizer.toolResponseEndID)
+            } else if let qwen4Tokenizer {
+                markers = (qwen4Tokenizer.toolCallStartID, qwen4Tokenizer.toolCallEndID,
+                           -1, -1)
             } else {
                 let tokenizer = try gemmaTokenizer
                 markers = (tokenizer.toolCallStartID, tokenizer.toolCallEndID,
@@ -1308,6 +1431,11 @@ public actor ServerModelSession: ServerInferenceBackend {
                     }
                 }
             }
+            // The Qwen4 decoder's finish is also the last word of the
+            // stream, after the tail fragment: it returns no events (every
+            // delta was already routed by token ID) but throws when
+            // reasoning or a tool call is still open (S25).
+            _ = try qwen4Decoder?.finish()
         } catch {
             throw try structuredFailure(
                 kind: .decoderFinish,
@@ -1390,6 +1518,21 @@ public actor ServerModelSession: ServerInferenceBackend {
                     request.messages, enableThinking: request.enableThinking)
                 promptIDs = tokenizer.encode(rendered, addBOS: false)
             }
+        case .qwen4Moe:
+            // S26: `Qwen4ChatFormat` renders the whole conversation, tool
+            // schemas included, so tools reach the model as rendered text
+            // and need no template of their own. The generation prompt is
+            // appended (the server generates), and the effort frame follows
+            // the validated request (D11): the resolved effort is already
+            // on it, so the options carry no `enable_thinking` to resolve.
+            let tokenizer = try qwen4ChatTokenizer
+            promptIDs = try Qwen4ChatFormat(tokenizer: tokenizer).encode(
+                messages: try ServerQwen4Chat.messages(request.messages),
+                tools: request.tools.map(ServerQwen4Chat.toolSpec),
+                options: Qwen4ChatOptions(
+                    addGenerationPrompt: true,
+                    reasoningEffort: request.qwen4ReasoningEffort,
+                    preserveThinking: request.preserveThinking))
         }
         guard promptIDs.count < maxContext else {
             throw ServerRequestError.invalid(

@@ -18,7 +18,7 @@ extension Model {
 
     static func family(of manifest: Manifest) -> ModelFamily {
         guard let name = manifest.modelFamily else { return .gemma4 }
-        return ModelFamily(rawValue: name) == .qwen35Moe ? .qwen35Moe : .gemma4
+        return ModelFamily(rawValue: name) ?? .gemma4
     }
 
     // MARK: - Qwen resident accessors (3.3)

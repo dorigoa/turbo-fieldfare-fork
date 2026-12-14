@@ -8,6 +8,7 @@ import TurboFieldfareDecodeProtocol
 enum DecodeServiceError: Error, CustomStringConvertible {
     case attachmentOutsideStore(path: String)
     case replayImageOutsideStore(path: String)
+    case invalidReasoningEffort(String)
 
     var description: String {
         switch self {
@@ -15,6 +16,8 @@ enum DecodeServiceError: Error, CustomStringConvertible {
             "image attachment is not a staged attachment: \(path)"
         case .replayImageOutsideStore(let path):
             "replay image is not inside the app's conversation store: \(path)"
+        case .invalidReasoningEffort(let raw):
+            "unknown Qwen4 reasoning effort: \(raw)"
         }
     }
 }
@@ -317,6 +320,16 @@ enum DecodeServiceError: Error, CustomStringConvertible {
                     // that only fits an empty context.
                     let carried = await client.conversationTokenCount
                     let continues = isConversationTurn
+                    // The effort arrives as a raw name on the wire (D11, S28
+                    // step 3). Absent is the family default and changes
+                    // nothing; an unknown name is a peer bug and is refused
+                    // rather than silently defaulted.
+                    let reasoningEffort = try request.reasoningEffort.map { raw in
+                        guard let effort = Qwen4ReasoningEffort(rawValue: raw) else {
+                            throw DecodeServiceError.invalidReasoningEffort(raw)
+                        }
+                        return effort
+                    }
                     let generation = AppGenerationRequest(
                         modelDirectory: modelDirectory, prompt: request.prompt,
                         imageAttachments: (request.imageAttachments ?? []).map {
@@ -337,7 +350,8 @@ enum DecodeServiceError: Error, CustomStringConvertible {
                         continuesConversation: continues,
                         conversationTokens: continues ? carried : 0,
                         enableThinking: request.enableThinking,
-                        reasoningBudgetTokens: request.reasoningBudgetTokens)
+                        reasoningBudgetTokens: request.reasoningBudgetTokens,
+                        reasoningEffort: reasoningEffort)
                     for try await event in client.generate(generation) { outbox.publish(event) }
                     // Reached only when the stream completed. A turn that threw
                     // was rewound by the conversation (or broke its lineage), so

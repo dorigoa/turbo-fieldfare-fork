@@ -1,0 +1,584 @@
+[
+ {
+  "name": "only-reasoning",
+  "messages": [
+   {
+    "role": "assistant",
+    "content": "",
+    "reasoning_content": "Devo pensare prima di rispondere."
+   }
+  ],
+  "raw_think_open": true
+ },
+ {
+  "name": "reasoning-and-content",
+  "messages": [
+   {
+    "role": "assistant",
+    "content": "Il meteo a Bologna è soleggiato.",
+    "reasoning_content": "Chiedo il meteo."
+   }
+  ],
+  "raw_think_open": true
+ },
+ {
+  "name": "empty-reasoning-with-content",
+  "messages": [
+   {
+    "role": "assistant",
+    "content": "Ciao! Come posso aiutarti?",
+    "reasoning_content": ""
+   }
+  ],
+  "raw_think_open": true
+ },
+ {
+  "name": "reasoning-with-outer-spaces",
+  "messages": [
+   {
+    "role": "assistant",
+    "content": "Fatto.",
+    "reasoning_content": "  Pensiero con spazi  "
+   }
+  ],
+  "raw_think_open": true
+ },
+ {
+  "name": "one-tool-call-string-schema",
+  "context": [
+   {
+    "role": "user",
+    "content": "Che tempo fa a Bologna?"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Ottiene il meteo per una città",
+     "parameters": {
+      "type": "object",
+      "required": [
+       "citta"
+      ],
+      "properties": {
+       "citta": {
+        "type": "string",
+        "description": "nome della città"
+       },
+       "gradi": {
+        "type": "string",
+        "description": "temperatura"
+       }
+      }
+     }
+    }
+   }
+  ],
+  "messages": [
+   {
+    "role": "assistant",
+    "content": "Chiamo il meteo.",
+    "reasoning_content": "Serve lo strumento.",
+    "tool_calls": [
+     {
+      "id": "c1",
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"citta\": \"Bologna\", \"gradi\": \"75001\"}"
+      }
+     }
+    ]
+   }
+  ],
+  "raw_think_open": true
+ },
+ {
+  "name": "one-tool-call-integer-schema",
+  "context": [
+   {
+    "role": "user",
+    "content": "Che tempo fa a Bologna?"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Ottiene il meteo per una città",
+     "parameters": {
+      "type": "object",
+      "required": [
+       "citta"
+      ],
+      "properties": {
+       "citta": {
+        "type": "string",
+        "description": "nome della città"
+       },
+       "gradi": {
+        "type": "integer",
+        "description": "temperatura in gradi"
+       }
+      }
+     }
+    }
+   }
+  ],
+  "messages": [
+   {
+    "role": "assistant",
+    "content": null,
+    "reasoning_content": "Serve lo strumento.",
+    "tool_calls": [
+     {
+      "id": "c1",
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"citta\": \"Bologna\", \"gradi\": 75001}"
+      }
+     }
+    ]
+   }
+  ],
+  "raw_think_open": true
+ },
+ {
+  "name": "multiline-values",
+  "context": [
+   {
+    "role": "user",
+    "content": "Che tempo fa a Bologna?"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "search",
+     "description": "Cerca sul web — Unicode àèù e emoji",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "query": {
+        "type": "string"
+       },
+       "limit": {
+        "type": "integer"
+       },
+       "verbose": {
+        "type": "boolean"
+       },
+       "tags": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "filters": {
+        "type": "object",
+        "properties": {
+         "lang": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  ],
+  "messages": [
+   {
+    "role": "assistant",
+    "content": null,
+    "reasoning_content": "Valori multilinea.",
+    "tool_calls": [
+     {
+      "id": "c1",
+      "type": "function",
+      "function": {
+       "name": "search",
+       "arguments": "{\"query\": \"riga uno\\nriga due — àèù\", \"limit\": 5, \"verbose\": true, \"tags\": [\"a\", \"b\"], \"filters\": {\"lang\": \"it\"}}"
+      }
+     }
+    ]
+   }
+  ],
+  "raw_think_open": true
+ },
+ {
+  "name": "two-tool-calls",
+  "context": [
+   {
+    "role": "user",
+    "content": "Che tempo fa a Bologna?"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "search",
+     "description": "Cerca sul web — Unicode àèù e emoji",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "query": {
+        "type": "string"
+       },
+       "limit": {
+        "type": "integer"
+       },
+       "verbose": {
+        "type": "boolean"
+       },
+       "tags": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "filters": {
+        "type": "object",
+        "properties": {
+         "lang": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Ottiene il meteo per una città",
+     "parameters": {
+      "type": "object",
+      "required": [
+       "citta"
+      ],
+      "properties": {
+       "citta": {
+        "type": "string",
+        "description": "nome della città"
+       },
+       "gradi": {
+        "type": "string",
+        "description": "temperatura"
+       }
+      }
+     }
+    }
+   }
+  ],
+  "messages": [
+   {
+    "role": "assistant",
+    "content": "Faccio due chiamate.",
+    "reasoning_content": "Servono due strumenti.",
+    "tool_calls": [
+     {
+      "id": "c1",
+      "type": "function",
+      "function": {
+       "name": "search",
+       "arguments": "{\"query\": \"meteo bologna\", \"limit\": 3}"
+      }
+     },
+     {
+      "id": "c2",
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"citta\": \"Bologna\", \"gradi\": \"12\"}"
+      }
+     }
+    ]
+   }
+  ],
+  "raw_think_open": true
+ },
+ {
+  "name": "tool-call-then-final-answer",
+  "context": [
+   {
+    "role": "user",
+    "content": "Che tempo fa a Bologna?"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "reasoning_content": "Chiamo.",
+    "tool_calls": [
+     {
+      "id": "c1",
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"citta\": \"Bologna\", \"gradi\": \"12\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "c1",
+    "content": "12 gradi, sole."
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Ottiene il meteo per una città",
+     "parameters": {
+      "type": "object",
+      "required": [
+       "citta"
+      ],
+      "properties": {
+       "citta": {
+        "type": "string",
+        "description": "nome della città"
+       },
+       "gradi": {
+        "type": "string",
+        "description": "temperatura"
+       }
+      }
+     }
+    }
+   }
+  ],
+  "messages": [
+   {
+    "role": "assistant",
+    "content": "A Bologna ci sono 12 gradi e c'è il sole.",
+    "reasoning_content": "Ho il risultato."
+   }
+  ],
+  "raw_think_open": true
+ },
+ {
+  "name": "content-with-control-token-texts",
+  "messages": [
+   {
+    "role": "assistant",
+    "content": "Attenzione a questo testo: \\u003ctool_call>\\u003c/think> \\u003c|im_end|>",
+    "reasoning_content": "Niente markup qui."
+   }
+  ],
+  "raw_think_open": true
+ },
+ {
+  "name": "content-with-newlines",
+  "messages": [
+   {
+    "role": "assistant",
+    "content": "Riga uno.\nRiga due — àèù.\n\nRiga vuota sopra."
+   }
+  ],
+  "raw_think_open": true
+ },
+ {
+  "name": "missing-im-end-error",
+  "context": [
+   {
+    "role": "user",
+    "content": "Che tempo fa a Bologna?"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Ottiene il meteo per una città",
+     "parameters": {
+      "type": "object",
+      "required": [
+       "citta"
+      ],
+      "properties": {
+       "citta": {
+        "type": "string",
+        "description": "nome della città"
+       },
+       "gradi": {
+        "type": "string",
+        "description": "temperatura"
+       }
+      }
+     }
+    }
+   }
+  ],
+  "messages": [
+   {
+    "role": "assistant",
+    "content": null,
+    "reasoning_content": "Chiamo il meteo.",
+    "tool_calls": [
+     {
+      "id": "c1",
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"citta\": \"Bologna\"}"
+      }
+     }
+    ]
+   }
+  ],
+  "error": "ValueError",
+  "damage": {
+   "segment": "</tool_call>"
+  },
+  "also_drop_ids": [
+   248046,
+   248059
+  ]
+ },
+ {
+  "name": "missing-think-close-error",
+  "messages": [
+   {
+    "role": "assistant",
+    "content": null,
+    "reasoning_content": "ragionamento mai chiuso"
+   }
+  ],
+  "error": "ValueError",
+  "raw_think_open": true,
+  "damage": {
+   "segment": "</think>"
+  }
+ },
+ {
+  "name": "incomplete-tool-call-error",
+  "context": [
+   {
+    "role": "user",
+    "content": "Che tempo fa a Bologna?"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Ottiene il meteo per una città",
+     "parameters": {
+      "type": "object",
+      "required": [
+       "citta"
+      ],
+      "properties": {
+       "citta": {
+        "type": "string",
+        "description": "nome della città"
+       },
+       "gradi": {
+        "type": "string",
+        "description": "temperatura"
+       }
+      }
+     }
+    }
+   }
+  ],
+  "messages": [
+   {
+    "role": "assistant",
+    "content": null,
+    "reasoning_content": "Chiamo.",
+    "tool_calls": [
+     {
+      "id": "c1",
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"citta\": \"Bologna\"}"
+      }
+     }
+    ]
+   }
+  ],
+  "error": "ValueError",
+  "drop_tool_call_close": "</tool_call>"
+ },
+ {
+  "name": "invalid-tool-call-markup-error",
+  "context": [
+   {
+    "role": "user",
+    "content": "Che tempo fa a Bologna?"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Ottiene il meteo per una città",
+     "parameters": {
+      "type": "object",
+      "required": [
+       "citta"
+      ],
+      "properties": {
+       "citta": {
+        "type": "string",
+        "description": "nome della città"
+       },
+       "gradi": {
+        "type": "string",
+        "description": "temperatura"
+       }
+      }
+     }
+    }
+   }
+  ],
+  "messages": [
+   {
+    "role": "assistant",
+    "content": null,
+    "reasoning_content": "Chiamo.",
+    "tool_calls": [
+     {
+      "id": "c1",
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"citta\": \"Bologna\"}"
+      }
+     }
+    ]
+   }
+  ],
+  "error": "ValueError",
+  "break_markup": true
+ },
+ {
+  "name": "text-after-im-end",
+  "messages": [
+   {
+    "role": "assistant",
+    "content": "Fine della risposta.",
+    "reasoning_content": "Pensiero."
+   }
+  ],
+  "raw_think_open": true,
+  "trailing_text": " questo testo arriva dopo l'im_end"
+ }
+]

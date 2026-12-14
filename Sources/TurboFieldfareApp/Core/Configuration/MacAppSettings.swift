@@ -41,6 +41,8 @@ struct MacAppSettings: Codable, Equatable, Sendable {
     var selectedModelPathInt8: String?
     /// Where the Qwen3.6 model lives, remembered the same way.
     var selectedModelPathQwen36: String?
+    /// Where the Qwen4 model lives, remembered the same way (S27).
+    var selectedModelPathQwen4: String?
     /// Sampling saved for Qwen3.6, remembered the same way. Absent means the
     /// user has never moved it from that family's own defaults, so every
     /// launch follows `defaultSampling` again (U4, S24). The Gemma keys above
@@ -51,15 +53,33 @@ struct MacAppSettings: Codable, Equatable, Sendable {
     var topKQwen36: Int?
     var topPEnabledQwen36: Bool?
     var topPQwen36: Double?
+    /// Sampling saved for Qwen4, remembered under the same rules as the
+    /// Qwen3.6 keys above (S27).
+    var temperatureQwen4: Double?
+    var topKEnabledQwen4: Bool?
+    var topKQwen4: Int?
+    var topPEnabledQwen4: Bool?
+    var topPQwen4: Double?
     /// Whether Qwen3.6 runs with its thinking frame open (D11, S25). Absent
     /// means the user never moved it from the family default, which is on —
     /// the same reading as the optional sampling keys above. Gemma has no
     /// thinking frame, so it has no such key.
     var thinkingEnabledQwen36: Bool?
+    /// Whether Qwen4 runs with its thinking frame open (D11, S27), read and
+    /// stored under the same rules as the Qwen3.6 key above.
+    var thinkingEnabledQwen4: Bool?
     /// How deeply Qwen3.6 may reason before it answers (D11). Absent means the
     /// user never moved it from the family default, read the same way as the
     /// keys above. Gemma has no reasoning phase, so it has no such key.
     var reasoningDepthQwen36: AppReasoningDepth?
+    /// How deeply Qwen4 may reason before it answers (D11, S27), stored under
+    /// the same rules as the Qwen3.6 key above.
+    var reasoningDepthQwen4: AppReasoningDepth?
+    /// Qwen4's native reasoning effort (D11, S28 step 3), stored as its raw
+    /// name under the same rules as the depth key above: absent means the
+    /// user never moved it from the family default (`high`). The other
+    /// families' thinking control is not the effort, so they have no key.
+    var reasoningEffortQwen4: String?
 
     private enum CodingKeys: String, CodingKey {
         case version
@@ -85,13 +105,22 @@ struct MacAppSettings: Codable, Equatable, Sendable {
         case modelVariant
         case selectedModelPathInt8
         case selectedModelPathQwen36
+        case selectedModelPathQwen4
         case temperatureQwen36
         case topKEnabledQwen36
         case topKQwen36
         case topPEnabledQwen36
         case topPQwen36
+        case temperatureQwen4
+        case topKEnabledQwen4
+        case topKQwen4
+        case topPEnabledQwen4
+        case topPQwen4
         case thinkingEnabledQwen36
+        case thinkingEnabledQwen4
         case reasoningDepthQwen36
+        case reasoningDepthQwen4
+        case reasoningEffortQwen4
     }
 
     init(version: Int = currentVersion,
@@ -117,13 +146,22 @@ struct MacAppSettings: Codable, Equatable, Sendable {
          modelVariant: SupportedModelVariant = .int4,
          selectedModelPathInt8: String? = nil,
          selectedModelPathQwen36: String? = nil,
+         selectedModelPathQwen4: String? = nil,
          temperatureQwen36: Double? = nil,
          topKEnabledQwen36: Bool? = nil,
          topKQwen36: Int? = nil,
          topPEnabledQwen36: Bool? = nil,
          topPQwen36: Double? = nil,
+         temperatureQwen4: Double? = nil,
+         topKEnabledQwen4: Bool? = nil,
+         topKQwen4: Int? = nil,
+         topPEnabledQwen4: Bool? = nil,
+         topPQwen4: Double? = nil,
          thinkingEnabledQwen36: Bool? = nil,
-         reasoningDepthQwen36: AppReasoningDepth? = nil) {
+         thinkingEnabledQwen4: Bool? = nil,
+         reasoningDepthQwen36: AppReasoningDepth? = nil,
+         reasoningDepthQwen4: AppReasoningDepth? = nil,
+         reasoningEffortQwen4: String? = nil) {
         self.version = version
         self.selectedModelPath = selectedModelPath
         self.migratedHistorySources = migratedHistorySources
@@ -147,13 +185,22 @@ struct MacAppSettings: Codable, Equatable, Sendable {
         self.modelVariant = modelVariant
         self.selectedModelPathInt8 = selectedModelPathInt8
         self.selectedModelPathQwen36 = selectedModelPathQwen36
+        self.selectedModelPathQwen4 = selectedModelPathQwen4
         self.temperatureQwen36 = temperatureQwen36
         self.topKEnabledQwen36 = topKEnabledQwen36
         self.topKQwen36 = topKQwen36
         self.topPEnabledQwen36 = topPEnabledQwen36
         self.topPQwen36 = topPQwen36
+        self.temperatureQwen4 = temperatureQwen4
+        self.topKEnabledQwen4 = topKEnabledQwen4
+        self.topKQwen4 = topKQwen4
+        self.topPEnabledQwen4 = topPEnabledQwen4
+        self.topPQwen4 = topPQwen4
         self.thinkingEnabledQwen36 = thinkingEnabledQwen36
+        self.thinkingEnabledQwen4 = thinkingEnabledQwen4
         self.reasoningDepthQwen36 = reasoningDepthQwen36
+        self.reasoningDepthQwen4 = reasoningDepthQwen4
+        self.reasoningEffortQwen4 = reasoningEffortQwen4
     }
 
     init(from decoder: Decoder) throws {
@@ -226,12 +273,21 @@ struct MacAppSettings: Codable, Equatable, Sendable {
         selectedModelPathQwen36 = try container.decodeIfPresent(
             String.self,
             forKey: .selectedModelPathQwen36)
+        selectedModelPathQwen4 = try container.decodeIfPresent(
+            String.self,
+            forKey: .selectedModelPathQwen4)
         temperatureQwen36 = try container.decodeIfPresent(Double.self, forKey: .temperatureQwen36)
         topKEnabledQwen36 = try container.decodeIfPresent(Bool.self, forKey: .topKEnabledQwen36)
         topKQwen36 = try container.decodeIfPresent(Int.self, forKey: .topKQwen36)
         topPEnabledQwen36 = try container.decodeIfPresent(Bool.self, forKey: .topPEnabledQwen36)
         topPQwen36 = try container.decodeIfPresent(Double.self, forKey: .topPQwen36)
+        temperatureQwen4 = try container.decodeIfPresent(Double.self, forKey: .temperatureQwen4)
+        topKEnabledQwen4 = try container.decodeIfPresent(Bool.self, forKey: .topKEnabledQwen4)
+        topKQwen4 = try container.decodeIfPresent(Int.self, forKey: .topKQwen4)
+        topPEnabledQwen4 = try container.decodeIfPresent(Bool.self, forKey: .topPEnabledQwen4)
+        topPQwen4 = try container.decodeIfPresent(Double.self, forKey: .topPQwen4)
         thinkingEnabledQwen36 = try container.decodeIfPresent(Bool.self, forKey: .thinkingEnabledQwen36)
+        thinkingEnabledQwen4 = try container.decodeIfPresent(Bool.self, forKey: .thinkingEnabledQwen4)
         // A depth this build does not know — written by a newer one — reads as
         // absence, which is the family default, on the same terms as
         // `modelVariant` below: one unreadable preference must not take the
@@ -239,6 +295,17 @@ struct MacAppSettings: Codable, Equatable, Sendable {
         if container.contains(.reasoningDepthQwen36) {
             reasoningDepthQwen36 = try? container.decodeIfPresent(
                 AppReasoningDepth.self, forKey: .reasoningDepthQwen36)
+        }
+        if container.contains(.reasoningDepthQwen4) {
+            reasoningDepthQwen4 = try? container.decodeIfPresent(
+                AppReasoningDepth.self, forKey: .reasoningDepthQwen4)
+        }
+        // An effort name this build does not know — written by a newer one —
+        // reads as absence, which is the family default, on the same terms as
+        // the depth keys above.
+        if container.contains(.reasoningEffortQwen4) {
+            reasoningEffortQwen4 = try container.decodeIfPresent(
+                String.self, forKey: .reasoningEffortQwen4)
         }
     }
 
@@ -253,6 +320,12 @@ struct MacAppSettings: Codable, Equatable, Sendable {
             guard let temperature = temperatureQwen36, let topKEnabled = topKEnabledQwen36,
                   let topK = topKQwen36, let topPEnabled = topPEnabledQwen36,
                   let topP = topPQwen36 else { return variant.defaultSampling }
+            return AppSamplingValues(temperature: temperature, topKEnabled: topKEnabled, topK: topK,
+                                     topPEnabled: topPEnabled, topP: topP)
+        case .qwen4:
+            guard let temperature = temperatureQwen4, let topKEnabled = topKEnabledQwen4,
+                  let topK = topKQwen4, let topPEnabled = topPEnabledQwen4,
+                  let topP = topPQwen4 else { return variant.defaultSampling }
             return AppSamplingValues(temperature: temperature, topKEnabled: topKEnabled, topK: topK,
                                      topPEnabled: topPEnabled, topP: topP)
         }
@@ -284,6 +357,20 @@ struct MacAppSettings: Codable, Equatable, Sendable {
             topKQwen36 = values.topK
             topPEnabledQwen36 = values.topPEnabled
             topPQwen36 = values.topP
+        case .qwen4:
+            guard values != variant.defaultSampling else {
+                temperatureQwen4 = nil
+                topKEnabledQwen4 = nil
+                topKQwen4 = nil
+                topPEnabledQwen4 = nil
+                topPQwen4 = nil
+                return
+            }
+            temperatureQwen4 = values.temperature
+            topKEnabledQwen4 = values.topKEnabled
+            topKQwen4 = values.topK
+            topPEnabledQwen4 = values.topPEnabled
+            topPQwen4 = values.topP
         }
     }
 
@@ -295,6 +382,7 @@ struct MacAppSettings: Codable, Equatable, Sendable {
         switch variant {
         case .int4, .int8: true
         case .qwen36: thinkingEnabledQwen36 ?? true
+        case .qwen4: thinkingEnabledQwen4 ?? true
         }
     }
 
@@ -306,6 +394,7 @@ struct MacAppSettings: Codable, Equatable, Sendable {
         switch variant {
         case .int4, .int8: break
         case .qwen36: thinkingEnabledQwen36 = enabled ? nil : false
+        case .qwen4: thinkingEnabledQwen4 = enabled ? nil : false
         }
     }
 
@@ -316,6 +405,7 @@ struct MacAppSettings: Codable, Equatable, Sendable {
         switch variant {
         case .int4, .int8: .unbounded
         case .qwen36: reasoningDepthQwen36 ?? AppReasoningDepth.familyDefault
+        case .qwen4: reasoningDepthQwen4 ?? AppReasoningDepth.familyDefault
         }
     }
 
@@ -328,6 +418,32 @@ struct MacAppSettings: Codable, Equatable, Sendable {
         case .int4, .int8: break
         case .qwen36:
             reasoningDepthQwen36 = depth == AppReasoningDepth.familyDefault ? nil : depth
+        case .qwen4:
+            reasoningDepthQwen4 = depth == AppReasoningDepth.familyDefault ? nil : depth
+        }
+    }
+
+    /// Qwen4's native reasoning effort (D11, S28 step 3). Only Qwen4 has one;
+    /// the other families answer the family default, which no control of
+    /// theirs reads. An unreadable name reads as absence — the default — on
+    /// the same terms as the depth keys.
+    func reasoningEffort(for variant: SupportedModelVariant) -> Qwen4ReasoningEffort {
+        switch variant {
+        case .int4, .int8, .qwen36: .high
+        case .qwen4:
+            reasoningEffortQwen4.flatMap(Qwen4ReasoningEffort.init(rawValue:)) ?? .high
+        }
+    }
+
+    /// Stores Qwen4's effort. The family default is remembered as absence, so
+    /// an install left as it ships keeps following a later change of that
+    /// default — the same rule as the depth key above.
+    mutating func setReasoningEffort(_ effort: Qwen4ReasoningEffort,
+                                     for variant: SupportedModelVariant) {
+        switch variant {
+        case .int4, .int8, .qwen36: break
+        case .qwen4:
+            reasoningEffortQwen4 = effort == .high ? nil : effort.rawValue
         }
     }
 
@@ -337,6 +453,7 @@ struct MacAppSettings: Codable, Equatable, Sendable {
         case .int4: selectedModelPath
         case .int8: selectedModelPathInt8
         case .qwen36: selectedModelPathQwen36
+        case .qwen4: selectedModelPathQwen4
         }
     }
 
@@ -345,6 +462,7 @@ struct MacAppSettings: Codable, Equatable, Sendable {
         case .int4: selectedModelPath = path
         case .int8: selectedModelPathInt8 = path
         case .qwen36: selectedModelPathQwen36 = path
+        case .qwen4: selectedModelPathQwen4 = path
         }
     }
 
@@ -353,6 +471,7 @@ struct MacAppSettings: Codable, Equatable, Sendable {
         Self.isValidModelPath(selectedModelPath)
             && Self.isValidModelPath(selectedModelPathInt8)
             && Self.isValidModelPath(selectedModelPathQwen36)
+            && Self.isValidModelPath(selectedModelPathQwen4)
             && AppContextLengthOption.allCases.contains { $0.tokens == contextTokens }
             && AppRuntimeOptions.allowedSlotCounts.contains(expertCacheSlots)
             && temperature.isFinite && (0...2).contains(temperature)
@@ -360,6 +479,8 @@ struct MacAppSettings: Codable, Equatable, Sendable {
             && topP.isFinite && (0.01...1).contains(topP)
             && Self.isValidQwenSampling(temperatureQwen36, topKEnabledQwen36, topKQwen36,
                                         topPEnabledQwen36, topPQwen36)
+            && Self.isValidQwenSampling(temperatureQwen4, topKEnabledQwen4, topKQwen4,
+                                        topPEnabledQwen4, topPQwen4)
     }
 
     /// An override is written as a complete set by `setSampling`; a file with

@@ -12,12 +12,13 @@ The Mac app and CLI expose these generation controls:
 | Control | Mac values | CLI flag | Default | Effect |
 | --- | --- | --- | --- | --- |
 | Maximum response | Automatic | `--max-new` | App: remaining context; CLI: 1,024 tokens | The app can use the context space left after the retained conversation and new turn. The CLI uses its explicit or default `--max-new` limit. |
-| Maximum context | 4K, 8K, 16K, 32K, 64K, 128K, 256K, depending on your Mac's RAM and cache settings | `--max-context` | CLI and app: 8K; server: 16K | Sets the combined capacity for the prompt or conversation and the response. The app shows how much FP16 KV-cache memory each size adds. The server defaults to 16K because agent clients routinely send prompts near 8K. |
-| Temperature | 0...2 in 0.05 steps | `--temperature` | Gemma 0.2, Qwen3.6 1.0 | `0` is greedy; positive values sample. The default is each checkpoint's own reference value. |
-| Top-K | Off or 1...256 | `--top-k` | Gemma 64, Qwen3.6 20 | Keeps at most K candidates. CLI `0` turns it off. |
-| Top-P | Off or 0.01...1 | `--top-p` | 0.95 for both families | Applies nucleus truncation before Top-K and is effective only while Top-K is enabled. |
-| Reasoning | Thinking switch, Qwen3.6 only | `--no-thinking` | Reasoning on | Qwen3.6 thinks before it answers. The CLI streams the reasoning to stderr and keeps the answer on stdout; the flag starts the turn after an empty think block instead. Gemma has no reasoning phase and ignores the control. |
-| Reasoning depth | Reasoning depth menu, Qwen3.6 only: Low, Medium, High, Unbounded | `--reasoning-depth low\|medium\|high` | App: Medium; CLI and server: unbounded | Caps the tokens Qwen3.6 may spend reasoning: Low 256, Medium 1,024, High 4,096. When the budget runs out the runtime closes the thinking block and the model answers, instead of reasoning until the response limit. Unbounded is the pre-cap behaviour. The server takes the same levels as `reasoning_effort`. Not combinable with reasoning off, which has no depth to bound. Gemma ignores the control. |
+| Maximum context | 4K, 8K, 16K, 32K, 64K, 128K, 256K, and — for Qwen4 alone — 512K and 1M, depending on your Mac's RAM and cache settings | `--max-context` | CLI and app: 8K; server: 16K | Sets the combined capacity for the prompt or conversation and the response. The app shows how much FP16 KV-cache memory each size adds. The server defaults to 16K because agent clients routinely send prompts near 8K. Gemma and Qwen3.6 stop at 262,144; Qwen4 answers up to 1,048,576. |
+| Temperature | 0...2 in 0.05 steps | `--temperature` | Gemma 0.2, Qwen3.6 1.0, Qwen4 1.0 (0.7 with effort `off`) | `0` is greedy; positive values sample. The default is each checkpoint's own reference value. |
+| Top-K | Off or 1...256 | `--top-k` | Gemma 64, Qwen3.6 20, Qwen4 20 | Keeps at most K candidates. CLI `0` turns it off. |
+| Top-P | Off or 0.01...1 | `--top-p` | 0.95 for Gemma, Qwen3.6 and Qwen4 with reasoning on; 0.80 for Qwen4 with effort `off` | Applies nucleus truncation before Top-K and is effective only while Top-K is enabled. |
+| Reasoning | Thinking switch, Qwen3.6 and Qwen4 | `--no-thinking` | Reasoning on | Qwen3.6 thinks before it answers. The CLI streams the reasoning to stderr and keeps the answer on stdout; the flag starts the turn after an empty think block instead. On Qwen4 it means reasoning effort `off`. Gemma has no reasoning phase and ignores the control. |
+| Reasoning depth | Reasoning depth menu, Qwen3.6 only: Low, Medium, High, Unbounded | `--reasoning-depth low\|medium\|high` | App: Medium; CLI and server: unbounded | Caps the tokens Qwen3.6 may spend reasoning: Low 256, Medium 1,024, High 4,096. When the budget runs out the runtime closes the thinking block and the model answers, instead of reasoning until the response limit. Unbounded is the pre-cap behaviour. The server takes the same levels as `reasoning_effort`. Not combinable with reasoning off, which has no depth to bound. Gemma and Qwen4 refuse the control: Qwen4 has its own native effort below. |
+| Reasoning effort | Effort menu, Qwen4 only: Off, Low, High, Xhigh | `--reasoning-effort off\|low\|high\|xhigh` | App and CLI: the template's own, High | The native reasoning effort of the Qwen4 chat template. The server takes the same levels as `reasoning_effort`. Not combinable with `--reasoning-depth`. Gemma and Qwen3.6 refuse the control. |
 
 With positive temperature, a CLI Top-P below `1` requires Top-K between `1`
 and `256`. To disable both truncation controls, pass `--top-k 0 --top-p 1`.
@@ -55,7 +56,7 @@ model, so an unsupported combination fails immediately with the usage text.
 | Prompt prefill | On, off | `--prefill on\|off` | On | On processes known prompt tokens through the chunked prefill path. Off disables that path. |
 | Prefill chunk size | 128 | `--prefill-chunk-tokens 32\|64\|128\|256\|auto` | 128 | Sets the number of prompt tokens processed by each chunked-prefill step, and has no effect while prefill is off. Chunks loop outside layers, so each one re-reads that layer's routed experts: fewer, larger chunks read less. `auto` picks the smallest size that covers the prompt. On the server `auto` is the cap, 256: a per-request size is the smallest allowed size covering the span, so the cap prefills every prompt in exactly those spans, and the KV ring is sized from the cap either way. Only the prefill scratch is sized from the chunk, at about 125.5 KB per token over a fixed 328 KB, so the cap holds about 32.5 MB of it against 16.4 MB at 128, and a per-request size would reallocate it whenever the chosen size moved. On a 7,019-token prompt, 256 measured 16% faster than 128 with byte-identical output. |
 | RDADVISE | Off, Default, Bounded, Adaptive | `--rdadvise off\|default\|bounded\|adaptive` | Off | Applies experimental read advice. Its effect depends on the workload; it may help a short decode and slow a long one. |
-| Expert prefetch | On, off | `--early-expert-read off\|router` | App: On; CLI and server: Off | Gemma only. Reads one predicted next-layer expert into a separate 3.36 MB buffer. Native routing is unchanged; wrong predictions add unused reads, which can slow decode on Macs with more RAM. Qwen3.6 has no early read: the app hides the switch, and the CLI and server flag changes nothing. |
+| Expert prefetch | On, off | `--early-expert-read off\|router` | App: On; CLI and server: Off | Gemma only. Reads one predicted next-layer expert into a separate 3.36 MB buffer. Native routing is unchanged; wrong predictions add unused reads, which can slow decode on Macs with more RAM. Qwen3.6 and Qwen4 have no early read: the app hides the switch, and the CLI and server flag changes nothing. |
 
 In the app, changing context length, expert-cache slots, Expert prefetch, or RDADVISE requires a
 reload. Some sampling changes also require a reload because greedy and sampled
@@ -144,23 +145,23 @@ result is a data point, not a performance ceiling.
 Use the default context unless you need a longer conversation: 8K in the app
 and CLI, or 16K in the server.
 
-The model supports up to 256K tokens, but larger contexts need more RAM. The
-KV cache is allocated when the model loads, even if the conversation is empty.
-The server also offers 96K and 192K.
+Gemma and Qwen3.6 support up to 256K tokens and Qwen4 up to 1M, but larger
+contexts need more RAM. The KV cache is allocated when the model loads, even
+if the conversation is empty. The server also offers 96K and 192K.
 
 The memory check includes the KV cache, the runtime with 16 expert-cache
 slots, and headroom for macOS and the file cache. The last two depend on the
 model variant, which the app takes from **Settings > Model Variant** and the
 CLI and server read from the model's manifest:
 
-| Figure | Gemma 4-bit | Gemma 8-bit | Qwen3.6 4-bit |
-| --- | ---: | ---: | ---: |
-| Runtime with 16 slots | 2 GiB | 3.5 GiB | 1.75 GiB |
-| macOS and file cache | 3 GiB | 5 GiB (estimate) | 3 GiB (estimate) |
-| One routed-expert slot | 3,358,720 bytes | 6,324,224 bytes | 1,769,472 bytes |
-| 24 slots instead of 16 | About 0.75 GiB more | About 1.41 GiB more | About 0.53 GiB more |
-| 32 slots instead of 16 | About 1.50 GiB more | About 2.83 GiB more | About 1.05 GiB more |
-| Recurrent state | — | — | 64 MiB |
+| Figure | Gemma 4-bit | Gemma 8-bit | Qwen3.6 4-bit | Qwen4 4-bit |
+| --- | ---: | ---: | ---: | ---: |
+| Runtime with 16 slots | 2 GiB | 3.5 GiB | 1.75 GiB | 2.5 GiB |
+| macOS and file cache | 3 GiB | 5 GiB (estimate) | 3 GiB (estimate) | 3 GiB (estimate) |
+| One routed-expert slot | 3,358,720 bytes | 6,324,224 bytes | 1,769,472 bytes | 1,769,472 bytes |
+| 24 slots instead of 16 | About 0.75 GiB more | About 1.41 GiB more | About 0.53 GiB more | About 0.53 GiB more |
+| 32 slots instead of 16 | About 1.50 GiB more | About 2.83 GiB more | About 1.05 GiB more | About 1.05 GiB more |
+| Recurrent state | — | — | 64 MiB | 64 MiB |
 
 A slot holds one routed expert in each layer, so each slot above 16 costs one
 expert stride per layer: 30 of them for Gemma, 40 for Qwen3.6. With the 4-bit model on an 8 GB Mac, neither 24 nor
@@ -175,6 +176,17 @@ fixed-size recurrent state in the other thirty, so its context costs 20,480
 bytes per token and nothing else in it grows with the conversation. Its runtime
 figure is measured and its headroom is an estimate, as for the 8-bit model. An
 8 GB Mac can back it up to 128K and is refused only the 262,144-token ceiling.
+
+Qwen4 keeps the same ten-layer KV cache and recurrent state and adds 640
+bytes per token of indexer block keys for its QSA sparse attention. Its
+runtime figure is measured like Qwen3.6's: peak physical footprints at 4K,
+32K and 128K leave a residual flat at 2.27 GiB once the KV term, the block
+keys, the recurrent state and the per-token selection buffers are
+subtracted, and 2.5 GiB keeps a 10% margin over it. On the Metal heap the
+load-time gate projects 25,220 bytes per context token — KV, block keys and
+the indexer's candidate buffers — and refuses a context whose working set
+exceeds the device's recommended maximum; on a 36 GB Mac the 1M rung is
+refused and the largest context that fits is 975,894.
 
 When a setting exceeds the estimate:
 

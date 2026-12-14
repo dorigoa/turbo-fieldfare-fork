@@ -114,11 +114,11 @@ The Swift package exposes six products:
 ### Requirements
 
 - An Apple Silicon Mac; the validated target is an 8 GB M2 MacBook Air. The
-  experimental 8-bit variant needs 16 GB of RAM or more
+  experimental 8-bit variant and Qwen4 need 16 GB of RAM or more
 - macOS 26 with Metal 4
 - Apple Command Line Tools or Xcode with Swift 6.2+ and the macOS 26 SDK or newer
 - Enough free storage for the model installation: about 14.6 GB for the 4-bit
-  model, about 26.9 GB for the 8-bit one
+  model, about 26.9 GB for the 8-bit one, about 31.3 GB for Qwen4
 - An internet connection for the first model install
 
 The package is arm64-only. Older macOS and Metal versions are not supported.
@@ -207,6 +207,57 @@ Four things differ from Gemma:
 - **Prompt reuse.** The server reuses a cached prefix only when a request
   continues it exactly; anything else runs a full prefill. See the
   [server guide](docs/OPENAI_SERVER.md#qwen36).
+
+### Qwen4 35B-A3B
+
+TurboFieldfare also runs Qwen4 35B-A3B, from the pinned 4-bit MLX text
+quantization
+[`mlx-community/Qwen4-35B-A3B-4bit-text`](https://huggingface.co/mlx-community/Qwen4-35B-A3B-4bit-text).
+The download and the installation are each about 31.3 GB, and it runs on a
+16 GB Mac or larger. Qwen4 extends the Qwen3.6 hybrid shape: ten
+full-attention layers beside thirty Gated DeltaNet layers, plus
+hyper-connections, QSA sparse attention steered by an indexer, an
+SSD-backed n-gram PLE, and a 1,048,576-token context ceiling; see
+[System design](docs/SYSTEM_DESIGN.md#the-qwen4-stack).
+
+Install it in its own directory, beside any Gemma or Qwen3.6 installation:
+
+```bash
+swift run -c release TurboFieldfareRepack --variant qwen4 --output scratch/qwen4.gturbo
+```
+
+Then use it exactly as the other directories, by passing it to `--model`.
+The CLI, the server and the app read the family and the variant from the
+manifest and report them:
+
+```bash
+swift run -c release TurboFieldfareCLI \
+  --model scratch/qwen4.gturbo \
+  --messages-file docs/benchmark-prompts/real-generation-v1/short-explanation.json \
+  --no-thinking \
+  --max-new 256
+```
+
+Four things differ from Gemma and Qwen3.6:
+
+- **Reasoning effort.** Qwen4 carries a native reasoning effort in its chat
+  template: `--reasoning-effort off|low|high|xhigh`, defaulting to the
+  template's own value, `high`. `--no-thinking` means `off`. Qwen3.6's
+  `--reasoning-depth` budgets do not apply and are refused on Qwen4. On the
+  server the effort arrives as `reasoning_effort`. See
+  [Runtime controls](docs/RUNTIME_CONTROLS.md).
+- **Sampling defaults.** With reasoning on (the default effort),
+  temperature `1.0`, Top-K `20`, Top-P `0.95`, the checkpoint's own
+  reference values; with effort `off`, `0.7`, `20` and `0.80` from the model
+  card. The recommended `presence_penalty` 1.5 has no runtime knob.
+- **Long context.** Up to 1,048,576 tokens, against 262,144 for Gemma and
+  Qwen3.6. The app and the server offer 512K and 1M rungs for Qwen4 alone.
+  A load is refused when the projected GPU working set — 25,220 bytes per
+  context token, counting the KV cache, the indexer block keys and their
+  candidate buffers — exceeds the device's recommended maximum: on a 36 GB
+  Mac the 1M rung is refused and the largest context that fits is 975,894.
+- **Images.** Not available. A request carrying an image is refused rather
+  than answered as though the image had not been sent.
 
 ### Prompting the model
 
@@ -363,9 +414,9 @@ swift run -c release TurboFieldfareRepack \
   --output scratch/gemma4-8bit.gturbo
 ```
 
-`--variant` accepts `int4` (the default) and `int8`. A resumed download needs
-the `--variant` it was started with, and a discard given a `--variant` removes
-only a download of that variant.
+`--variant` accepts `int4` (the default), `int8`, `qwen36` and `qwen4`. A
+resumed download needs the `--variant` it was started with, and a discard
+given a `--variant` removes only a download of that variant.
 
 Preview an installation without downloading any payload. `--dry-run` reads
 only the source metadata and shard headers, then prints the download and
@@ -518,6 +569,14 @@ Run the public test suite serially:
 Scripts/test.sh
 ```
 
+The Qwen4 speed measurements (`Qwen4PerformanceBaselineTests`, about three
+hours with the model installed) carry no thresholds and run only on request,
+one at a time in a release build:
+
+```bash
+TURBO_FIELDFARE_QWEN4_SPEED_TESTS=1 Scripts/test.sh -c release --filter Qwen4PerformanceBaselineTests/decodeSpeed32K
+```
+
 Before starting a model run, close memory-heavy apps and check
 `memory_pressure -Q`. If it reports little free memory, postpone the run. Run
 only one TurboFieldfare app, decode service, CLI, server, test, or other
@@ -574,8 +633,10 @@ TurboFieldfare currently includes:
   runs
 
 Current scope is text input from the pinned Gemma 4 26B-A4B instruction
-checkpoint on Apple Silicon Macs with at least 8 GB of RAM, plus image input
-on M2 or newer Macs. Audio and video are out of scope.
+checkpoint, or from the pinned Qwen3.6 or Qwen4 35B-A3B checkpoints, on Apple
+Silicon Macs with at least 8 GB of RAM (16 GB for the 8-bit variant and for
+Qwen4), plus image input on M2 or newer Macs with the Gemma companion pack.
+Audio and video are out of scope.
 
 ### Future work
 

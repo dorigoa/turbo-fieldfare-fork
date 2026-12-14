@@ -263,12 +263,13 @@ public struct OpenAIChatRequest: Codable, Equatable, Sendable {
 
     /// The unsupported keys for the family that will answer.
     ///
-    /// `reasoning_effort` is the one member a family can take back: Qwen has a
-    /// reasoning phase to bound, so it reads the key (D11). Every other family
-    /// keeps refusing it with `unsupported_value`, from the same set and in the
+    /// `reasoning_effort` is the one member a family can take back: the Qwen
+    /// families have a reasoning phase, so they read the key (D11; Qwen4
+    /// reads it as the native effort, S26). Every other family keeps
+    /// refusing it with `unsupported_value`, from the same set and in the
     /// same sorted position, so no Gemma refusal changes wording or param.
     static func unsupportedKeys(for family: ModelFamily) -> Set<String> {
-        family == .qwen35Moe
+        family.hasQwenChatFormat
             ? unsupportedKeys.subtracting(["reasoning_effort"])
             : unsupportedKeys
     }
@@ -326,13 +327,13 @@ public struct OpenAIChatRequest: Codable, Equatable, Sendable {
                 param: unsupported,
                 code: "unsupported_value")
         }
-        // `chat_template_kwargs` is a declared key only so the Qwen family
+        // `chat_template_kwargs` is a declared key only so the Qwen families
         // can read it; for every other family it must land in the unknown
         // list, and in the same position the pre-Qwen sweep gave it, so the
         // refusal text is exactly the one Gemma clients have always seen.
         var unknownNames = written
             .filter { CodingKeys(stringValue: $0) == nil && !Self.toleratedKeys.contains($0) }
-        if family != .qwen35Moe, written.contains("chat_template_kwargs") {
+        if !family.hasQwenChatFormat, written.contains("chat_template_kwargs") {
             unknownNames.append("chat_template_kwargs")
         }
         let unknown = unknownNames.sorted()
@@ -489,8 +490,18 @@ public struct ValidatedChatRequest: Sendable {
     /// Tokens this request may spend reasoning before the runtime closes the
     /// thinking block and the model answers (from `reasoning_effort`, D11).
     /// nil leaves the reasoning unbounded, which is every request that does not
-    /// ask for a depth and every family without a thinking frame.
+    /// ask for a depth and every family without a thinking frame. Never set
+    /// for Qwen4 (D11: the `ReasoningDepth` budgets do not apply to it).
     public let reasoningBudgetTokens: Int?
+    /// The resolved native Qwen4 reasoning effort (D11, S26): nil for every
+    /// family but Qwen4. The session renders it into the chat format and
+    /// seeds the S12 decoder from it; `enableThinking` above is
+    /// `effort != .off` for Qwen4.
+    public let qwen4ReasoningEffort: Qwen4ReasoningEffort?
+    /// Whether historical assistant reasoning survives chat normalization
+    /// (`chat_template_kwargs.preserve_thinking`, Qwen4 only, S26). True is
+    /// the reference default; every other family ignores it.
+    public let preserveThinking: Bool
     /// Every staging directory this request's image files live in. The parser
     /// and the validator's store each stage under their own lease, and a
     /// request may carry files from both, so dropping either would delete
@@ -508,7 +519,9 @@ public struct ValidatedChatRequest: Sendable {
         generationConfig: GenerationConfig,
         maximumCompletionTokens: Int,
         enableThinking: Bool = true,
-        reasoningBudgetTokens: Int? = nil
+        reasoningBudgetTokens: Int? = nil,
+        qwen4ReasoningEffort: Qwen4ReasoningEffort? = nil,
+        preserveThinking: Bool = true
     ) {
         self.messages = messages
         self.multimodalMessages = multimodalMessages
@@ -521,6 +534,8 @@ public struct ValidatedChatRequest: Sendable {
         self.maximumCompletionTokens = maximumCompletionTokens
         self.enableThinking = enableThinking
         self.reasoningBudgetTokens = reasoningBudgetTokens
+        self.qwen4ReasoningEffort = qwen4ReasoningEffort
+        self.preserveThinking = preserveThinking
         self.attachmentLeases = []
     }
 
@@ -536,6 +551,8 @@ public struct ValidatedChatRequest: Sendable {
         maximumCompletionTokens: Int,
         enableThinking: Bool,
         reasoningBudgetTokens: Int?,
+        qwen4ReasoningEffort: Qwen4ReasoningEffort?,
+        preserveThinking: Bool,
         attachmentLeases: [ServerAttachmentLease]
     ) {
         self.messages = messages
@@ -549,6 +566,8 @@ public struct ValidatedChatRequest: Sendable {
         self.maximumCompletionTokens = maximumCompletionTokens
         self.enableThinking = enableThinking
         self.reasoningBudgetTokens = reasoningBudgetTokens
+        self.qwen4ReasoningEffort = qwen4ReasoningEffort
+        self.preserveThinking = preserveThinking
         self.attachmentLeases = attachmentLeases
     }
 }
@@ -645,23 +664,71 @@ public enum OpenAIRequestValidator {
                           "response_format", "invalid_value")
         }
 
-        // D11: `chat_template_kwargs` is Qwen's chat-template escape hatch,
-        // and its only usable knob is `enable_thinking`. The sweep refuses
-        // the key itself for every other family before any of this runs; a
-        // validator reached directly, without that sweep, answers the same
-        // refusal. For Qwen any key other than `enable_thinking` is
-        // refused: the template's other internal settings are this server's
-        // to fix, not the caller's to pick.
+        // D11: `chat_template_kwargs` is the Qwen families' chat-template
+        // escape hatch. Qwen3.6's only usable knob is `enable_thinking`;
+        // Qwen4 (S26) adds the native `reasoning_effort` and
+        // `preserve_thinking`. The sweep refuses the key itself for every
+        // other family before any of this runs; a validator reached
+        // directly, without that sweep, answers the same refusal. For Qwen3.6
+        // any key other than `enable_thinking` is refused: the template's
+        // other internal settings are this server's to fix, not the caller's
+        // to pick.
         var enableThinking = true
+        /// Whether `enable_thinking` was written at all: the Qwen4 conflict
+        // mapping distinguishes an explicit `true` from the absent default.
+        var templateEnableThinking: Bool?
+        var templateReasoningEffort: Qwen4ReasoningEffort?
+        var preserveThinking = true
         if let kwargs = request.chatTemplateKwargs {
-            guard family == .qwen35Moe else {
+            guard family.hasQwenChatFormat else {
                 throw ServerRequestError.invalid(
                     message: "unrecognized request field \"chat_template_kwargs\"",
                     param: "chat_template_kwargs",
                     code: "unknown_parameter")
             }
-            switch kwargs {
-            case .object(let fields):
+            guard case .object(let fields) = kwargs else {
+                throw invalid(
+                    #"chat_template_kwargs must be an object such as {"enable_thinking": false}"#,
+                    "chat_template_kwargs", "invalid_value")
+            }
+            let qwen4Keys: Set<String> = ["enable_thinking", "reasoning_effort",
+                                          "preserve_thinking"]
+            if family == .qwen4Moe {
+                if let foreign = fields.keys.filter({ !qwen4Keys.contains($0) }).sorted().first {
+                    throw invalid(
+                        "chat_template_kwargs field "
+                            + boundedQuoted(foreign, maxLength: 64) + " is not recognized",
+                        "chat_template_kwargs", "unsupported_value")
+                }
+                if let flag = fields["enable_thinking"] {
+                    guard case .bool(let thinking) = flag else {
+                        throw invalid("chat_template_kwargs.enable_thinking must be a boolean",
+                                      "chat_template_kwargs", "invalid_value")
+                    }
+                    enableThinking = thinking
+                    templateEnableThinking = thinking
+                }
+                if let flag = fields["reasoning_effort"] {
+                    guard case .string(let name) = flag else {
+                        throw invalid("chat_template_kwargs.reasoning_effort must be a string",
+                                      "chat_template_kwargs", "invalid_value")
+                    }
+                    guard let effort = Qwen4ReasoningEffort(rawValue: name) else {
+                        throw invalid(
+                            "chat_template_kwargs.reasoning_effort must be one of "
+                                + Qwen4ReasoningEffort.allCases.map(\.rawValue).joined(separator: ", "),
+                            "chat_template_kwargs", "unsupported_value")
+                    }
+                    templateReasoningEffort = effort
+                }
+                if let flag = fields["preserve_thinking"] {
+                    guard case .bool(let preserved) = flag else {
+                        throw invalid("chat_template_kwargs.preserve_thinking must be a boolean",
+                                      "chat_template_kwargs", "invalid_value")
+                    }
+                    preserveThinking = preserved
+                }
+            } else {
                 if let foreign = fields.keys.filter({ $0 != "enable_thinking" }).sorted().first {
                     throw invalid(
                         "chat_template_kwargs field "
@@ -675,22 +742,69 @@ public enum OpenAIRequestValidator {
                     }
                     enableThinking = thinking
                 }
-            default:
-                throw invalid(
-                    #"chat_template_kwargs must be an object such as {"enable_thinking": false}"#,
-                    "chat_template_kwargs", "invalid_value")
             }
         }
 
-        // Reasoning depth (D11): `reasoning_effort` is the depth of Qwen's reasoning, enforced
-        // as a token budget during decode because the pinned chat template has
-        // no such variable — its only knob is the boolean `enable_thinking`.
-        // The sweep has already refused the key for every other family, so the
-        // family guard here is belt and braces for a validator reached
-        // directly; the level guard names the three levels rather than letting
-        // an OpenAI value this server has no budget for pass silently.
+        // D11 (Qwen4, S26): the native reasoning effort. `ReasoningDepth`
+        // token budgets do not apply to Qwen4: the effort selects the
+        // template's instruction and the sampling defaults, and the runtime
+        // decodes the thinking block unbounded. The reference's
+        // `(enable_thinking, reasoning_effort)` mapping resolves the
+        // combination — including the conflicts — and a conflict answers a
+        // clear 400 instead of a quietly dropped control.
         var reasoningBudgetTokens: Int?
-        if let effort = request.reasoningEffort {
+        var qwen4ReasoningEffort: Qwen4ReasoningEffort?
+        if family == .qwen4Moe {
+            var nativeEffort: Qwen4ReasoningEffort?
+            if let effort = request.reasoningEffort {
+                switch effort {
+                case "none": nativeEffort = .off
+                case "minimal", "low": nativeEffort = .low
+                case "medium", "high": nativeEffort = .high
+                case "xhigh": nativeEffort = .xhigh
+                default:
+                    throw invalid(
+                        "reasoning_effort must be one of "
+                            + "none, minimal, low, medium, high, xhigh",
+                        "reasoning_effort", "unsupported_value")
+                }
+                if let templateReasoningEffort,
+                   templateReasoningEffort != nativeEffort {
+                    throw invalid(
+                        "reasoning_effort conflicts with chat_template_kwargs "
+                            + #"{"reasoning_effort": "\#(templateReasoningEffort.rawValue)}"#,
+                        "reasoning_effort", "invalid_value")
+                }
+            }
+            let options = Qwen4ChatOptions(
+                enableThinking: templateEnableThinking,
+                reasoningEffort: nativeEffort ?? templateReasoningEffort)
+            do {
+                qwen4ReasoningEffort = try options.resolvedEffort()
+            } catch let error as Qwen4ChatFormatError {
+                throw invalid(
+                    "the reasoning controls conflict: \(error.description)",
+                    request.reasoningEffort != nil ? "reasoning_effort" : "chat_template_kwargs",
+                    "invalid_value")
+            } catch {
+                throw invalid(
+                    "the reasoning controls could not be resolved",
+                    "chat_template_kwargs", "invalid_value")
+            }
+            // The validated request carries one thinking flag across the
+            // families: for Qwen4 the frame exists exactly when the resolved
+            // effort is not `off`.
+            enableThinking = qwen4ReasoningEffort != .off
+        } else if let effort = request.reasoningEffort {
+            // Reasoning depth (D11, Qwen3.6): `reasoning_effort` is the depth
+            // of Qwen's reasoning, enforced as a token budget during decode
+            // because the pinned chat template has no such variable — its
+            // only knob is the boolean `enable_thinking`.
+            // The sweep has already refused the key for every other family, so
+            // the family guard here is belt and braces for a validator reached
+            // directly; the level guard names the three levels rather than
+            // letting an OpenAI value this server has no budget for pass
+            // silently.
             guard family == .qwen35Moe else {
                 throw invalid("reasoning_effort is not supported",
                               "reasoning_effort", "unsupported_value")
@@ -715,19 +829,30 @@ public enum OpenAIRequestValidator {
 
         // D10/U4: the sampling defaults are the family's reference
         // generation, kept in `ServerSamplingSettings` so `/props` reports
-        // the same figures.
+        // the same figures. Qwen4 (D14, S26) additionally varies them with
+        // the resolved reasoning effort, so its request-time defaults come
+        // from `FamilySampling` — the same figures the CLI uses.
+        let qwen4Sampling = family == .qwen4Moe
+            ? FamilySampling.defaults(forFamily: .qwen4Moe,
+                                      reasoningEffort: qwen4ReasoningEffort ?? .high)
+            : nil
         let temperature = request.temperature
+            ?? qwen4Sampling?.temperature
             ?? ServerSamplingSettings.defaultTemperature(for: family)
         guard temperature >= 0, temperature <= 2 else {
             throw invalid("temperature must be between 0 and 2",
                           "temperature", "invalid_value")
         }
-        let topP = request.topP ?? ServerSamplingSettings.defaultTopP
+        let topP = request.topP
+            ?? qwen4Sampling?.topP
+            ?? ServerSamplingSettings.defaultTopP
         guard topP > 0, topP <= 1 else {
             throw invalid("top_p must be greater than 0 and at most 1",
                           "top_p", "invalid_value")
         }
-        let topK = request.topK ?? ServerSamplingSettings.defaultTopK(for: family)
+        let topK = request.topK
+            ?? qwen4Sampling?.topK
+            ?? ServerSamplingSettings.defaultTopK(for: family)
         guard (1...256).contains(topK) else {
             throw invalid("top_k must be between 1 and 256", "top_k", "invalid_value")
         }
@@ -782,6 +907,8 @@ public enum OpenAIRequestValidator {
                                     maximumCompletionTokens: maximum,
                                     enableThinking: enableThinking,
                                     reasoningBudgetTokens: reasoningBudgetTokens,
+                                    qwen4ReasoningEffort: qwen4ReasoningEffort,
+                                    preserveThinking: preserveThinking,
                                     attachmentLeases: validatedMessages.leases)
     }
 

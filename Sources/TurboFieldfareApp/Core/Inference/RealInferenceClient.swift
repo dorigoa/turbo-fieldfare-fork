@@ -571,15 +571,21 @@ actor RealInferenceSession {
                     "the \(family.rawValue) loader returned \(type(of: loaded))")
             }
             return qwen
+        case .qwen4Moe:
+            guard let qwen4 = loaded as? Qwen4Tokenizer else {
+                throw AppInferenceError.tokenizerUnavailable(
+                    "the \(family.rawValue) loader returned \(type(of: loaded))")
+            }
+            return qwen4
         }
     }
 
     /// Mirrors `Model.family`: an absent `modelFamily` means Gemma, and the
     /// manifest codec has already rejected any family string this build does
-    /// not know, so the only other value is the Qwen one (D1).
+    /// not know, so every recognized value maps to itself (D1).
     nonisolated static func family(of manifest: Manifest) -> ModelFamily {
         guard let name = manifest.modelFamily else { return .gemma4 }
-        return ModelFamily(rawValue: name) == .qwen35Moe ? .qwen35Moe : .gemma4
+        return ModelFamily(rawValue: name) ?? .gemma4
     }
 
     /// Whether a family's pack may have an image companion opened at load.
@@ -593,8 +599,9 @@ actor RealInferenceSession {
     /// reaching one means a tokenizer from another family was cached.
     nonisolated static func promptRenderer(family: ModelFamily,
                                            tokenizer: any ChatTokenizer,
-                                           enableThinking: Bool = true) throws
-        -> any ConversationPromptRenderer {
+                                           enableThinking: Bool = true,
+                                           reasoningEffort: Qwen4ReasoningEffort? = nil
+    ) throws -> any ConversationPromptRenderer {
         switch family {
         case .gemma4:
             guard let gemma = tokenizer as? GFTokenizer else {
@@ -612,6 +619,20 @@ actor RealInferenceSession {
             // assistant decoder's start state, so they cannot disagree.
             return QwenConversationPromptRenderer(tokenizer: qwen,
                                                   enableThinking: enableThinking)
+        case .qwen4Moe:
+            guard let qwen4 = tokenizer as? Qwen4Tokenizer else {
+                throw AppInferenceError.modelLoadFailed(
+                    "the loaded tokenizer is not a Qwen4 tokenizer")
+            }
+            // D11 (S28 step 3): Qwen4's switch is the native reasoning
+            // effort. A request that carries one picks it directly; without
+            // one, the legacy `enableThinking` flag maps the way the CLI's
+            // `--no-thinking` does: false is `off`, anything else the
+            // default `high`. The frame and the assistant decoder's seed
+            // still come from this one renderer, so they cannot disagree.
+            return Qwen4ConversationPromptRenderer(
+                tokenizer: qwen4,
+                reasoningEffort: reasoningEffort ?? (enableThinking ? .high : .off))
         }
     }
 
@@ -795,7 +816,11 @@ actor RealInferenceSession {
                 case .token(let index, let id, let delta):
                     guard decodingFailure == nil else { break }
                     do {
-                        let visible = try thinkingStream.consume(delta)
+                        // The ID rides along (S28 step 2): Qwen4's decoder
+                        // is token-ID driven; the string decoders ignore the
+                        // ID, so this path is unchanged for them.
+                        let visible = try thinkingStream.consume(tokenID: id,
+                                                                 delta: delta)
                         if !visible.isEmpty {
                             report(.token(index: index, id: id, delta: visible))
                         }
@@ -1015,9 +1040,24 @@ actor RealInferenceSession {
             // session's renderer is the family default (on), so only an
             // explicit `false` forces a rebuild — and rebuild it is, because
             // the frame decision and the assistant decoder's start state both
-            // live on the renderer.
+            // live on the renderer. D11 (S28 step 3): for Qwen4 the switch
+            // is the native effort; a request that names one rebuilds the
+            // renderer whenever it differs from the session's, and without
+            // one the legacy flag still decides.
             let turnRenderer: any ConversationPromptRenderer
-            if request.enableThinking == false {
+            if family == .qwen4Moe {
+                let wanted = request.reasoningEffort
+                    ?? (request.enableThinking ?? true ? .high : .off)
+                if let session = promptRenderer as? Qwen4ConversationPromptRenderer,
+                   session.reasoningEffort == wanted {
+                    turnRenderer = promptRenderer
+                } else {
+                    turnRenderer = try Self.promptRenderer(
+                        family: family, tokenizer: tokenizer,
+                        enableThinking: request.enableThinking ?? true,
+                        reasoningEffort: request.reasoningEffort)
+                }
+            } else if request.enableThinking == false {
                 turnRenderer = try Self.promptRenderer(family: family,
                                                        tokenizer: tokenizer,
                                                        enableThinking: false)

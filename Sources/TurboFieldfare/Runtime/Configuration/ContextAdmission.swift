@@ -30,13 +30,19 @@ public enum ContextAdmission {
         /// only per-position state is the KV cache; for Qwen3.6 it is the
         /// DeltaNet recurrent state plus the short-conv state (3.4).
         public let linearStateBytes: UInt64
+        /// Per-token bytes beyond the KV cache that grow with the context.
+        /// Zero for Gemma and Qwen3.6, whose per-token state is the KV term
+        /// alone; 640 for Qwen4, the FP16 indexer block keys across its ten
+        /// attention layers (10 × 128 × 2 B / 4, 3.4).
+        public let indexerBlockKeyBytesPerToken: UInt64
 
         public init(nonKVRuntimeBytes: UInt64, expertStrideBytes: Int, hostReserveBytes: UInt64,
-                    linearStateBytes: UInt64 = 0) {
+                    linearStateBytes: UInt64 = 0, indexerBlockKeyBytesPerToken: UInt64 = 0) {
             self.nonKVRuntimeBytes = nonKVRuntimeBytes
             self.expertStrideBytes = expertStrideBytes
             self.hostReserveBytes = hostReserveBytes
             self.linearStateBytes = linearStateBytes
+            self.indexerBlockKeyBytesPerToken = indexerBlockKeyBytesPerToken
         }
 
         /// The 4-bit pack. The non-KV figure was measured at 1.75-1.94 GB
@@ -103,10 +109,41 @@ public enum ContextAdmission {
         /// The name the Qwen figures had before S27 measured them.
         public static let qwen36Provisional = qwen36Measured
 
+        /// Qwen4's footprint, measured by S30. The Qwen3.6 figures carry over
+        /// where the architecture does: the same 1,769,472-byte routed expert
+        /// (3.4), the same constant DeltaNet and conv state at 64 MiB, the
+        /// same 3 GiB reserve for the ~566 MB per token cold expert read.
+        ///
+        /// `nonKVRuntimeBytes` follows the S27 method: the peak
+        /// `phys_footprint` (`/usr/bin/time -l` on the release CLI, one
+        /// process per context, the community 3,015-token prompt, 256 tokens
+        /// generated, 16 cache slots, reasoning off) less the KV term, the
+        /// indexer block keys and the linear state. On a 36 GB Mac16,9 the
+        /// residual held at 2.285, 2.395 and 2.770 GiB at 4K, 32K and 128K;
+        /// the growth is exactly the chunk-rounded indexer candidate buffers
+        /// `Qwen4GPUAdmission` charges per token (4,100 B), so net of them
+        /// the residual is flat at 2.2697–2.2699 GiB across a 32-fold
+        /// context range. 2.5 GiB keeps a 10% margin over that flat figure,
+        /// in line with the other packs. The host projection does not charge
+        /// the candidate term; the Metal-heap gate (`Qwen4GPUAdmission`)
+        /// does, against the device working-set limit. What Qwen4 adds over
+        /// Qwen3.6 is the FP16 indexer block keys, 640 B per token on top of
+        /// the 20,480 B KV term (3.4).
+        public static let qwen4Measured = ModelFootprint(
+            nonKVRuntimeBytes: 5 << 29,
+            expertStrideBytes: 1_769_472,
+            hostReserveBytes: 3 << 30,
+            linearStateBytes: 64 << 20,
+            indexerBlockKeyBytesPerToken: 640)
+
+        /// The name the Qwen4 figures had before S30 measured them.
+        public static let qwen4Provisional = qwen4Measured
+
         public static func forProfile(_ profile: QuantProfile) -> ModelFootprint {
             switch profile {
             case .affine4: affine4Measured
             case .affine8: affine8Measured
+            case .qwen4Affine4: qwen4Measured
             }
         }
 
@@ -129,6 +166,13 @@ public enum ContextAdmission {
         switch family {
         case .gemma4: .gemma4_26B_A4B
         case .qwen35Moe: .qwen36_35B_A3B
+        case .qwen4Moe:
+            // S3: this function has no error channel and must not crash, so
+            // it answers the geometry question with the family's own pinned
+            // constants. It is not a load gate: `Model.load` refuses Qwen4
+            // (S3 fail-closed branch) and the measured Qwen4 footprint
+            // arrives with S23–S24.
+            .qwen4_35B_A3B
         }
     }
 
@@ -139,13 +183,41 @@ public enum ContextAdmission {
                                         config: ArchConfig = .gemma4_26B_A4B) throws
         -> (config: ArchConfig, footprint: ModelFootprint) {
         let manifest = try ManifestReader.load(directoryURL: directoryURL, expecting: config)
-        let family: ModelFamily
-        if let name = manifest.modelFamily, ModelFamily(rawValue: name) == .qwen35Moe {
-            family = .qwen35Moe
-        } else {
-            family = .gemma4
+        return (archConfig(forFamily: Self.family(of: manifest)), try footprint(of: manifest))
+    }
+
+    // MARK: - Position ceiling (D13)
+
+    /// The largest position the family's checkpoint addresses (D13): the
+    /// pinned architecture's `max_position_embeddings`. Gemma and Qwen3.6
+    /// answer 262,144; Qwen4 answers 1,048,576, so the rungs above 262,144
+    /// are admitted only there. This is the ceiling, not the default: the
+    /// default context stays the one each surface already had.
+    public static func maxPositionCeiling(forFamily family: ModelFamily) -> Int {
+        archConfig(forFamily: family).maxPositionEmbeddings
+    }
+
+    /// The position ceiling of the model installed at `directoryURL` (D13),
+    /// from its manifest alone — a few kilobytes, never the weights. A
+    /// manifest that cannot be read answers the Gemma ceiling: every surface
+    /// refused those models above 262,144 before Qwen4 existed, the load fails
+    /// on the same manifest with its precise reason, and guessing a Qwen4
+    /// ceiling from a manifest nobody could read would admit a context the
+    /// host cannot even name.
+    public static func maxPositionCeiling(modelDirectory directoryURL: URL) -> Int {
+        guard let profile = try? admissionProfile(forModelDirectory: directoryURL) else {
+            return ArchConfig.gemma4_26B_A4B.maxPositionEmbeddings
         }
-        return (archConfig(forFamily: family), try footprint(of: manifest))
+        return profile.config.maxPositionEmbeddings
+    }
+
+    /// The family a manifest names. Absence means Gemma, the only family the
+    /// pre-Qwen readers knew (C1); `ManifestReader` rejects any other string
+    /// before a manifest loads, so the fallback here only covers a hand-built
+    /// manifest that never reached validation.
+    private static func family(of manifest: Manifest) -> ModelFamily {
+        guard let name = manifest.modelFamily else { return .gemma4 }
+        return ModelFamily(rawValue: name) ?? .gemma4
     }
 
     private static func footprint(of manifest: Manifest) throws -> ModelFootprint {
@@ -153,10 +225,14 @@ public enum ContextAdmission {
             throw ModelError.indexCorrupt(
                 detail: "manifest.quant is required to size the model's memory")
         }
-        if manifest.modelFamily != nil {
+        switch family(of: manifest) {
+        case .gemma4:
+            return ModelFootprint.forProfile(try QuantProfile(manifestQuant: quant))
+        case .qwen35Moe:
             return .qwen36Measured
+        case .qwen4Moe:
+            return .qwen4Measured
         }
-        return ModelFootprint.forProfile(try QuantProfile(manifestQuant: quant))
     }
 
     /// The 4-bit pack's non-KV footprint; see `ModelFootprint.affine4Measured`.
@@ -217,7 +293,9 @@ public enum ContextAdmission {
     /// What the process is expected to occupy at this context.
     public static func projectedFootprintBytes(config: ArchConfig, maxContext: Int, expertCacheSlots: Int = 16,
                                                footprint: ModelFootprint = .affine4Measured) -> UInt64 {
-        fp16KVBytes(config: config, maxContext: maxContext) + footprint.nonKVRuntimeBytes
+        fp16KVBytes(config: config, maxContext: maxContext)
+            + UInt64(maxContext) * footprint.indexerBlockKeyBytesPerToken
+            + footprint.nonKVRuntimeBytes
             + footprint.linearStateBytes
             + additionalExpertCacheBytes(config: config, slots: expertCacheSlots, footprint: footprint)
     }
@@ -239,6 +317,41 @@ public enum ContextAdmission {
     }
 
     public static var hostMemoryBytes: UInt64 { ProcessInfo.processInfo.physicalMemory }
+
+    // MARK: - GPU working set (S23, 3.4)
+
+    /// The Metal-heap counterpart of `projectedFootprintBytes`: what the GPU
+    /// holds at this context — the resident weights mapped on the device, the
+    /// FP16 KV cache, the indexer block keys, the family's linear state and
+    /// the work buffers. The host-side reserve and the expert slots are not
+    /// charged here: they price RAM, not the working set (3.4). The
+    /// work-buffer figure is the caller's, because only the runner knows its
+    /// buffers; Qwen4 composes this in `Qwen4GPUAdmission`.
+    public static func gpuWorkingSetBytes(config: ArchConfig, maxContext: Int,
+                                          residentBytes: UInt64,
+                                          footprint: ModelFootprint,
+                                          workBufferBytes: UInt64) -> UInt64 {
+        fp16KVBytes(config: config, maxContext: maxContext)
+            + UInt64(maxContext) * footprint.indexerBlockKeyBytesPerToken
+            + residentBytes
+            + footprint.linearStateBytes
+            + workBufferBytes
+    }
+
+    /// The largest context whose projected GPU working set fits
+    /// `budgetBytes`, under the linear model
+    /// `fixedBytes + context × bytesPerToken ≤ budgetBytes`. The callers pass
+    /// the per-token rate (KV plus per-token state and work buffers) and the
+    /// constant part (resident weights, linear state, fixed work buffers and
+    /// one chunk of slack for the chunk-rounded buffers), so the answer is
+    /// conservative when the real buffers round up. Returns 0 when even the
+    /// constant part does not fit.
+    public static func largestGPUFittingContext(fixedBytes: UInt64, bytesPerToken: UInt64,
+                                                budgetBytes: UInt64) -> Int {
+        guard bytesPerToken > 0, budgetBytes > fixedBytes else { return 0 }
+        let fits = (budgetBytes - fixedBytes) / bytesPerToken
+        return fits > UInt64(Int.max) ? Int.max : Int(fits)
+    }
 
     /// One sentence naming what the context needs and what this Mac has, for a
     /// refusal, a hidden menu row's caption or a CLI warning.

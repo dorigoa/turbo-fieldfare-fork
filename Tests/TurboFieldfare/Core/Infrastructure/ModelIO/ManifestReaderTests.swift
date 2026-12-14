@@ -273,6 +273,22 @@ import Darwin
         #expect(manifest.quant?.sharedExpert.weightBits == 8)
     }
 
+    /// The all-4 slot layout is the Qwen4 profile (S20); a Gemma manifest
+    /// wearing it is corrupt — the family picks the profile, never the mix.
+    @Test func productionManifestRejectsTheQwen4Profile() throws {
+        let (dir, config) = try Self.writeToyManifest(
+            ["quant": Self.quant(embedding: 4, attention: 4, router: 4,
+                                 sharedExpert: 4, routedExpert: 4)],
+            config: .gemma4_26B_A4B)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect {
+            _ = try ManifestReader.load(directoryURL: dir, expecting: config)
+        } throws: { error in
+            guard case ModelError.indexCorrupt(let detail) = error else { return false }
+            return detail.contains("gemma4") && detail.contains("qwen4Affine4")
+        }
+    }
+
     @Test func productionManifestRejectsUnsupportedQuantMetadata() throws {
         let (dir, config) = try Self.writeToyManifest(
             ["quant": Self.quant(sharedExpertBits: 3, routerBits: 4)],
