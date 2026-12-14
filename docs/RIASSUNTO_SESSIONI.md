@@ -1,8 +1,9 @@
 # Riassunto delle sessioni di lavoro su TurboFieldfare
 
-Aggiornato al 2026-12-13, sera. Serve a dare a una nuova sessione di Claude il
+Aggiornato al 2026-12-14. Serve a dare a una nuova sessione di Claude il
 contesto per fare debug sul prodotto o aggiungere funzioni. Copre le sei
-sessioni interattive dall'8 novembre al 13 dicembre 2026.
+sessioni interattive dall'8 novembre al 13 dicembre 2026, più il merge di
+Qwen4 in `main` del 14 dicembre.
 
 Per partire, in una nuova sessione aperta in questa cartella:
 
@@ -12,23 +13,24 @@ Le note di memoria di Claude per questo progetto si caricano da sole. I
 dettagli vanno cercati nei piani e nei report indicati più sotto: le
 spiegazioni di ogni costante stanno lì.
 
-## Stato al 13 dicembre
+## Stato al 14 dicembre
 
 | Cosa | Stato |
 | --- | --- |
 | Repository | `dorigoa/turbo-fieldfare-fork` su GitHub, fork di `drumih/turbo-fieldfare` |
-| `main` (= `origin/main`) | `c7e06d5`: Gemma 4 (QAT 4-bit di default, 8-bit), Qwen3.6, app, server; tag `1.0.0` (`28edad2`, 15 novembre) più il lavoro fino al 30 novembre |
-| `qwen4-support` | `main` più 304 commit di Qwen4. Piano chiuso con S30 (`92e61c2`). **Non ancora unito a `main`**: lo decidi tu dopo le tue prove |
-| Branch rimasto | `fix-qwen-chat-history`, in locale e su `origin`, già tutto in `main` |
+| `main` (= `origin/main`) | `ee55371`: Gemma 4 (QAT 4-bit di default, 8-bit), Qwen3.6, **Qwen4**, app, server; tag `1.0.0` (`28edad2`, 15 novembre) |
+| `qwen4-support` | **unito in `main`** il 14 dicembre: merge `--no-ff` `ee55371`, albero identico alla punta del branch (`9ae4e95`), nessun conflitto. Branch cancellato in locale e su `origin` |
+| Branch | nessuno oltre a `main`. Anche `fix-qwen-chat-history` è stato cancellato il 14 dicembre, era già tutto in `main` |
 | Mac di prova | Mac16,9 (M4 Max), 36 GB, macOS 27.2.1, Swift 6.4.2 |
-| Modelli in `scratch/` | `qwen4.gturbo`, `qwen36.gturbo`, `gemma4.gturbo` (QAT), tutti leggibili il 13 dicembre |
-| Altra copia di Qwen3.6 | `/Volumes/Home/TurboFieldFareModel/qwen36.gturbo`: l'app la legge, le shell no |
+| Modelli in `scratch/` | **nessuno**: il 14 dicembre la cartella conteneva solo `.DS_Store` (vedi [Trappole note](#trappole-note)) |
+| Modelli in `/Volumes/Home/TurboFieldFareModel/` | `gemma4.gturbo`, `gemma4-8bit.gturbo`, `qwen36.gturbo`; **nessun Qwen4**. Il 14 dicembre la shell li ha letti (`head -c 1 .../manifest.json` dà `{`) |
+| Qwen4 su disco | **assente**: va reinstallato (31,3 GB) per qualsiasi prova da CLI, server o test |
 
-Quando è stato scritto questo file erano in corso due cose:
-
-- stavi provando l'app con Qwen4;
-- c'erano modifiche non verificate né committate per far partire i test di
-  velocità di Qwen4 solo su richiesta (vedi [Cose aperte](#cose-aperte), punto 2).
+Le due cose in corso quando è nato questo file sono chiuse: hai provato l'app
+con Qwen4 (solo chat) e sei soddisfatto, anche della velocità di generazione
+vista l'architettura che legge gli expert da SSD; le modifiche per far partire i
+test di velocità solo su richiesta sono committate (`11628b5`). I problemi che
+troverai nelle sessioni di coding con agente li riporterai per il debug.
 
 ## Le sei sessioni
 
@@ -212,10 +214,12 @@ Documentazione: [OPENAI_SERVER.md](OPENAI_SERVER.md#llama-server-props-and-slots
 
 ## Decisioni tue che valgono ancora
 
-- **Qwen3.6 non è più prioritario** (12 dicembre): niente lavori su Qwen3.6,
-  ma non si toglie finché Qwen4 non è stato provato bene. La race del router di
-  Qwen3.6 resta non corretta di proposito.
-- **Il merge di `qwen4-support` in `main`** lo decidi tu, dopo le tue prove.
+- **Qwen3.6 non è più prioritario** (12 dicembre) ma **il suo supporto resta nel
+  codice** (14 dicembre), per eventuali sessioni di confronto con Qwen4: niente
+  lavori su Qwen3.6 e nessuna rimozione, nemmeno come pulizia dopo il merge. La
+  race del router di Qwen3.6 resta non corretta di proposito.
+- **Il merge di `qwen4-support` in `main`** è stato fatto il 14 dicembre, dopo le
+  tue prove in chat (`ee55371`).
 - **Passkey lunghe e benchmark di S30** li fai tu; i comandi sono nel
   [report S30](plans/qwen4-migration/reports/S30.md).
 - **Regressione di Qwen3.6:** si giudica dal codice invariato, non dal confronto
@@ -226,20 +230,25 @@ Documentazione: [OPENAI_SERVER.md](OPENAI_SERVER.md#llama-server-props-and-slots
 
 ## Cose aperte
 
-1. **Le tue prove dopo S30.**
-   - App, con l'elenco del report S30.
+1. **Le tue prove dopo S30.** La chat con Qwen4 è andata bene e il merge è
+   fatto. Restano:
    - Passkey a 262K e 524K.
    - Benchmark di Qwen4 e Gemma, poi `docs/BENCHMARKS.md` da aggiornare.
-   - La decisione sul merge.
-2. **Test di velocità solo su richiesta: modifiche non verificate né
-   committate** (13 dicembre).
+   - Le sessioni di coding con agente, da cui riportare eventuali problemi.
+2. **Test di velocità solo su richiesta: committati, gate provato a metà**
+   (`11628b5`, spinto).
    - File toccati: `Tests/TurboFieldfare/Core/Runtime/Qwen4/Qwen4PerformanceBaselineTests.swift`,
      `README.md` (sezione "Test and contribute") e il report S29.
    - La suite parte solo con `TURBO_FIELDFARE_QWEN4_SPEED_TESTS=1`. Senza la
      variabile, una suite completa con Qwen4 presente torna a circa un'ora,
      invece di 3,9 ore.
-   - Da verificare: senza la variabile la suite risulta saltata; con la
-     variabile parte `gpuTimestampsAreAvailable`. Poi commit e push.
+   - Verificato il 14 dicembre: `swift build --build-tests` passa (0 errori) e
+     `Scripts/test.sh --filter Qwen4PerformanceBaselineTests` salta la suite e
+     i suoi 8 test.
+   - **Non** verificato: la suite ha due condizioni, `Qwen4TestResources.hasModel`
+     e la variabile. Senza Qwen4 su disco si salta già per il modello mancante,
+     quindi che con la variabile parta `gpuTimestampsAreAvailable` resta da
+     provare quando il modello sarà installato.
 3. **Opzione 1M nell'app.** Su un Mac da 32–36 GB il controllo sulla RAM la
    accetta, il limite della GPU no. Da verificare che compaia disattivata con
    il motivo, e non che fallisca al caricamento.
@@ -257,8 +266,7 @@ Documentazione: [OPENAI_SERVER.md](OPENAI_SERVER.md#llama-server-props-and-slots
 7. **Runner dei piani.** Il prompt di ripresa dice sempre "il problema è stato
    risolto", e l'agente lo ha letto come una tua approvazione (S21, S30). Se si
    riusa il runner, scrivi la decisione nel report prima di rilanciare.
-8. **Il branch `fix-qwen-chat-history`** si può cancellare: è già in `main`.
-9. **Tre test di `TurboFieldfareMacPresentationTests` falliscono sempre** per il
+8. **Tre test di `TurboFieldfareMacPresentationTests` falliscono sempre** per il
    formato dei numeri della locale it_CH. È una baseline nota, non una
    regressione.
 
@@ -267,9 +275,12 @@ Documentazione: [OPENAI_SERVER.md](OPENAI_SERVER.md#llama-server-props-and-slots
 - **Provare un modello leggendo un byte del manifest**
   (`head -c 1 scratch/qwen4.gturbo/manifest.json` deve dare `{`), non
   controllando che la cartella esista. A novembre `scratch/` si è svuotato da
-  solo più volte.
-- **`/Volumes/Home/TurboFieldFareModel/` è negata alle shell.** Per usare quei
-  modelli dalla shell vanno copiati con il Finder: un link simbolico non basta.
+  solo più volte, e il 14 dicembre era di nuovo vuota: i modelli che usa l'app
+  stanno in `/Volumes/Home/TurboFieldFareModel/`.
+- **`/Volumes/Home/TurboFieldFareModel/`**: a novembre era negata alle shell e i
+  modelli andavano copiati con il Finder (un link simbolico non bastava). Il 14
+  dicembre una shell l'ha elencata e ne ha letto un manifest senza problemi:
+  provare prima di dare per scontato il divieto.
 - **Una sessione avviata da un'altra lavora nello stesso checkout**, se non si
   chiede un worktree.
 - **Un solo processo con il modello alla volta** (AGENTS.md): app, servizio di
